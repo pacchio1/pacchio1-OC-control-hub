@@ -8,24 +8,25 @@ use rune::{
     Color, Cursor, Curve, Easing, Pixels, ScrollSpec, Shape, SurfaceFit, SvgRasterOptions,
     TextStyle, Tx,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-// shortcut: modelli statici del mock, leggere la configurazione quando sarà collegato il router.
-const OPENCODE_MODELS: &[&str] = &[
-    "opencode/mimo-v2.6-flash-free",
-    "opencode/muse-ember-1.1-free",
-    "opencode/deepseek-v4.1-flash-free",
-    "opencode/hy4-flash-free",
-];
-const OPENROUTER_MODELS: &[&str] = &[
-    "console-openrouter/xiaomi/mimo-v2.6-flash",
-    "console-openrouter/meta/muse-ember-1.1",
-    "console-openrouter/deepseek/deepseek-v4.1-flash-1214",
-    "console-openrouter/tencent/hy4.1-flash",
-];
-const FREE_MODELS: &[&str] = &[
-    "opencode/subq-savant-1.4-free",
-    "console-openrouter/nvidia/nemotron-3.5-lightning:free",
+const MOCK_MODELS: [&[&str]; 3] = [
+    &[
+        "opencode/mimo-v2.6-flash-free",
+        "opencode/muse-ember-1.1-free",
+        "opencode/deepseek-v4.1-flash-free",
+        "opencode/hy4-flash-free",
+    ],
+    &[
+        "console-openrouter/xiaomi/mimo-v2.6-flash",
+        "console-openrouter/meta/muse-ember-1.1",
+        "console-openrouter/deepseek/deepseek-v4.1-flash-1214",
+        "console-openrouter/tencent/hy4.1-flash",
+    ],
+    &[
+        "opencode/subq-savant-1.4-free",
+        "console-openrouter/nvidia/nemotron-3.5-lightning:free",
+    ],
 ];
 const DEFAULT_SLOT_MODEL_IDX: [[usize; 5]; 3] = [[0, 1, 2, 3, 2], [0, 1, 2, 3, 2], [0, 1, 0, 1, 0]];
 
@@ -121,6 +122,7 @@ struct State {
     enabled: bool,
     page: Page,
     routing_dir: PathBuf,
+    models_by_tier: Vec<Vec<String>>,
     routing_error: Option<String>,
     tier_idx: usize,
     open_slot: Option<usize>,
@@ -141,14 +143,31 @@ impl Default for State {
                 PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
             })
             .join("opencode/routing");
+        let snapshots = cfg!(test) || snapshot_mode();
+        let (models_by_tier, model_error) = if snapshots {
+            (
+                MOCK_MODELS
+                    .iter()
+                    .map(|models| models.iter().map(|model| (*model).to_string()).collect())
+                    .collect(),
+                None,
+            )
+        } else {
+            discover_model_catalog(&routing_dir)
+        };
         let mut state = Self {
             enabled: true,
             page: Page::Sessions,
             routing_dir: routing_dir.clone(),
-            routing_error: None,
+            models_by_tier,
+            routing_error: model_error,
             tier_idx: 0,
             open_slot: None,
-            slot_model_idx: DEFAULT_SLOT_MODEL_IDX,
+            slot_model_idx: if snapshots {
+                DEFAULT_SLOT_MODEL_IDX
+            } else {
+                [[0; SLOTS.len()]; TIERS.len()]
+            },
             selected_session: 0,
             // shortcut: elenchi e spostamenti simulati come nella preview, collegarli al gestore di OpenCode quando disponibile.
             skills: Catalog::new(
@@ -226,13 +245,92 @@ impl Default for State {
     }
 }
 
-fn models_for_tier(tier_id: &str) -> &'static [&'static str] {
-    match tier_id {
-        "opencode" => OPENCODE_MODELS,
-        "openrouter" => OPENROUTER_MODELS,
-        "free" => FREE_MODELS,
-        _ => OPENCODE_MODELS,
+fn discover_model_catalog(routing_dir: &Path) -> (Vec<Vec<String>>, Option<String>) {
+    let command = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join(".opencode/bin/opencode");
+    let result = if command.is_file() {
+        std::process::Command::new(command).arg("models").output()
+    } else {
+        std::process::Command::new("opencode")
+            .arg("models")
+            .output()
+    };
+    let (available, error) = match result {
+        Ok(output) if output.status.success() => (
+            parse_model_list(&String::from_utf8_lossy(&output.stdout)),
+            None,
+        ),
+        Ok(output) => (
+            Vec::new(),
+            Some(format!(
+                "opencode models non disponibile ({}); mostro i modelli già configurati",
+                output.status
+            )),
+        ),
+        Err(error) => (
+            Vec::new(),
+            Some(format!(
+                "opencode models non disponibile ({error}); mostro i modelli già configurati"
+            )),
+        ),
+    };
+
+    let catalogs = TIERS
+        .iter()
+        .map(|(tier, _)| {
+            let configured = SLOTS
+                .iter()
+                .filter_map(|slot| std::fs::read_to_string(routing_dir.join(tier).join(slot)).ok())
+                .map(|model| model.trim().to_string())
+                .filter(|model| !model.is_empty())
+                .collect::<Vec<_>>();
+            let providers = configured
+                .iter()
+                .filter_map(|model| model.split_once('/').map(|(provider, _)| provider))
+                .collect::<Vec<_>>();
+            let mut catalog = available
+                .iter()
+                .filter(|model| {
+                    let provider = model.split_once('/').map(|(provider, _)| provider);
+                    let configured_here = configured.iter().any(|entry| entry == *model);
+                    let provider_matches =
+                        provider.is_some_and(|provider| providers.contains(&provider));
+                    let free = model.ends_with(":free") || model.ends_with("-free");
+                    provider_matches && (*tier != "free" || free || configured_here)
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            for model in configured {
+                if !catalog.contains(&model) {
+                    catalog.push(model);
+                }
+            }
+            catalog
+        })
+        .collect();
+    (catalogs, error)
+}
+
+fn parse_model_list(output: &str) -> Vec<String> {
+    let mut models = Vec::new();
+    for line in output.lines() {
+        let Some(token) = line.split_whitespace().find(|token| token.contains('/')) else {
+            continue;
+        };
+        let candidate =
+            token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && !"._:/@+-".contains(c));
+        if candidate.contains('/')
+            && candidate
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._:/@+-".contains(c))
+            && !models.iter().any(|model| model == candidate)
+        {
+            models.push(candidate.to_string());
+        }
     }
+    models
 }
 
 const BG: u32 = 0x1c1c1e;
@@ -553,9 +651,9 @@ impl State {
             for (slot_idx, slot) in SLOTS.iter().enumerate() {
                 if let Ok(value) = std::fs::read_to_string(self.routing_dir.join(tier).join(slot)) {
                     let model = value.trim();
-                    if let Some(index) = models_for_tier(tier)
+                    if let Some(index) = self.models_by_tier[tier_idx]
                         .iter()
-                        .position(|candidate| *candidate == model)
+                        .position(|candidate| candidate == model)
                     {
                         self.slot_model_idx[tier_idx][slot_idx] = index;
                     }
@@ -605,8 +703,8 @@ impl State {
             Err(error) => self.routing_error = Some(format!("oc-tier: {error}")),
         }
     }
-    fn models(&self) -> &'static [&'static str] {
-        models_for_tier(TIERS[self.tier_idx].0)
+    fn models(&self) -> &[String] {
+        &self.models_by_tier[self.tier_idx]
     }
     fn open(&mut self, slot: usize) {
         if self.enabled && self.page == Page::Router && slot < SLOTS.len() {
@@ -618,13 +716,13 @@ impl State {
             && self.enabled
             && index < self.models().len()
         {
-            let model = self.models()[index];
+            let model = self.models()[index].clone();
             if cfg!(test) || snapshot_mode() {
                 self.slot_model_idx[self.tier_idx][slot] = index;
                 self.open_slot = None;
                 return;
             }
-            match self.write_slot(slot, model) {
+            match self.write_slot(slot, &model) {
                 Ok(()) => {
                     self.slot_model_idx[self.tier_idx][slot] = index;
                     self.routing_error = None;
@@ -646,7 +744,7 @@ fn model_menu(s: &State, slot: usize, width: f32) -> El {
         .anchored(SLOTS[slot], rune::Side::Bottom, rune::Align::Start, 2.)
         .role("listbox")
         .modal(true, |s: &mut State| s.open_slot = None);
-    for (i, &model) in s.models().iter().enumerate() {
+    for (i, model) in s.models().iter().enumerate() {
         let selected = i == s.slot_model_idx[s.tier_idx][slot];
         let option = row()
             .key(format!("model-{i}"))
@@ -670,7 +768,7 @@ fn model_menu(s: &State, slot: usize, width: f32) -> El {
 }
 
 fn slot_card(s: &State, slot: usize) -> El {
-    let model = s.models()[s.slot_model_idx[s.tier_idx][slot]];
+    let model = &s.models()[s.slot_model_idx[s.tier_idx][slot]];
     let chevron = Shape::new().stroke([[1., 3.], [4.5, 7.], [8., 3.]], 1.25, rgb(TEXT));
     let select = row()
         .key(SLOTS[slot])
@@ -739,7 +837,9 @@ fn router_page(s: &State) -> El {
     for slot in 0..VISIBLE_SLOTS {
         grid = grid.child(slot_card(s, slot));
     }
-    col().w_full().opacity(if s.enabled { 1. } else { 0.45 })
+    col()
+        .w_full()
+        .opacity(if s.enabled { 1. } else { 0.45 })
         .child(heading("Tier").min_h(18.))
         .child(el().h(6.))
         .child(options)
@@ -748,8 +848,14 @@ fn router_page(s: &State) -> El {
         .child(el().h(6.))
         .child(grid)
         .child(el().h(4.))
-        .child(note("Modelli collegati ai file ~/.config/opencode/routing/<tier>/<slot>. OpenCode viene ricaricato dopo ogni modifica."))
-        .child(if let Some(error) = &s.routing_error { note(error) } else { el() })
+        .child(note(
+            "Catalogo da `opencode models`; i modelli dei file routing restano sempre disponibili.",
+        ))
+        .child(if let Some(error) = &s.routing_error {
+            note(error)
+        } else {
+            el()
+        })
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -811,9 +917,23 @@ mod tests {
 
     #[test]
     fn tier_models_non_empty() {
-        for (id, _) in TIERS {
-            assert!(!models_for_tier(id).is_empty());
+        let state = State::default();
+        for tier in 0..TIERS.len() {
+            assert!(!state.models_by_tier[tier].is_empty());
         }
+    }
+
+    #[test]
+    fn model_search_output_keeps_provider_ids() {
+        assert_eq!(
+            parse_model_list(
+                "opencode/mimo-v2.6-free  Mimo\n• console-openrouter/nvidia/nemotron:free\nProvider catalog"
+            ),
+            [
+                "opencode/mimo-v2.6-free",
+                "console-openrouter/nvidia/nemotron:free"
+            ]
+        );
     }
 
     #[test]

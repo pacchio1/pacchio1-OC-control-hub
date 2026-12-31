@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 echo '432a98f6f315cb2ca126dacfd93c6b0aecdf71100c76cab9d3c22c121de1518d  ui-preview.html' | sha256sum -c -
-sed -n '/^#\[cfg(test)\]/,$p' src/main.rs | sha256sum -c <(echo '217b236fd6e6d5fa3882954735d0a63ec1e90a5c944a777d6d51ee74b24b00b2  -')
-sed -n '/^# Controlli Rune/,$p' "$0" | sha256sum -c <(echo '980676efbfe5f9d7e79323db18c11d5e20e81eab3df0820848ebed52d9e73f59  -')
+sed -n '/^#\[cfg(test)\]/,$p' src/main.rs | sha256sum -c <(echo '69335b3c67f6b8d4366a05abd7d4df43bd60bdd8a614d9d1625476c79ad3ed4c  -')
+sed -n '/^# Controlli Rune/,$p' "$0" | sha256sum -c <(echo 'cde65e72170dcfc408a205649a3ca4123d5b687ff8589f90a53425e67344a229  -')
 cargo test --locked --offline
 cargo build --release --locked --offline
 cargo build --locked --offline
@@ -156,7 +156,7 @@ router = render("tab-Router", height=540)
 header(router, 1)
 typography(router, "Tier", 13, 600)
 typography(router, "Modello", 12, 400, "#b8b8b8")
-typography(router, "Modelli collegati ai file ~/.config/opencode/routing/<tier>/<slot>. OpenCode viene ricaricato dopo ogni modifica.", 12, 400, "#888888")
+typography(router, "Catalogo da `opencode models`; i modelli dei file routing restano sempre disponibili.", 12, 400, "#888888")
 cards = [e for e in router if e["fill"] == "#252528ff"]
 slots = ["coding", "coding-fast", "review", "search"]
 assert len(cards) == len(slots)
