@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Build Linux binary (release). Requires: rust toolchain + rune system deps (see rune repo).
+# Build the release binary and its AppImage. Requires Rust/Rune system deps,
+# rsvg-convert, appimagetool and mksquashfs.
 cd "$(dirname "$0")"
-cargo build --release
-echo "Binary: target/release/routing-ui"
+cargo build --release --locked
+install -D -m 755 target/release/routing-ui AppDir/usr/bin/routing-ui
+install -D -m 644 AppDir/routing-ui.svg AppDir/usr/share/icons/hicolor/scalable/apps/routing-ui.svg
+rsvg-convert -w 256 -h 256 AppDir/routing-ui.svg -o AppDir/routing-ui.png
+install -D -m 644 AppDir/routing-ui.png AppDir/usr/share/icons/hicolor/256x256/apps/routing-ui.png
+install -m 644 AppDir/routing-ui.png AppDir/.DirIcon
 
-# AppImage packaging (optional). Requires: linuxdeploy or appimagetool on PATH.
-# Minimal manual flow:
-#   mkdir -p AppDir/usr/bin
-#   cp target/release/routing-ui AppDir/usr/bin/
-#   # add desktop file + icon, then:
-#   linuxdeploy --appdir AppDir --executable AppDir/usr/bin/routing-ui --output appimage
+appimage_offset="$(appimagetool --appimage-offset)"
+runtime_file="target/appimage-runtime-x86_64"
+head -c "$appimage_offset" "$(command -v appimagetool)" > "$runtime_file"
+chmod 755 "$runtime_file"
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 appimagetool \
+  --no-appstream --runtime-file "$runtime_file" \
+  AppDir Routing-UI-x86_64.AppImage
+echo "AppImage: Routing-UI-x86_64.AppImage"

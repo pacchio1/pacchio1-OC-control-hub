@@ -8,6 +8,7 @@ use rune::{
     Color, Cursor, Curve, Easing, Pixels, ScrollSpec, Shape, SurfaceFit, SvgRasterOptions,
     TextStyle, Tx,
 };
+use std::path::PathBuf;
 
 // shortcut: modelli statici del mock, leggere la configurazione quando sarà collegato il router.
 const OPENCODE_MODELS: &[&str] = &[
@@ -26,6 +27,7 @@ const FREE_MODELS: &[&str] = &[
     "opencode/subq-savant-1.4-free",
     "console-openrouter/nvidia/nemotron-3.5-lightning:free",
 ];
+const DEFAULT_SLOT_MODEL_IDX: [[usize; 5]; 3] = [[0, 1, 2, 3, 2], [0, 1, 2, 3, 2], [0, 1, 0, 1, 0]];
 
 const TIERS: &[(&str, &str)] = &[
     ("opencode", "OpenCode"),
@@ -35,6 +37,10 @@ const TIERS: &[(&str, &str)] = &[
 // DATA contiene anche review-final, mentre SLOTS nel mock ne visualizza quattro.
 const SLOTS: &[&str] = &["coding", "coding-fast", "review", "search", "review-final"];
 const VISIBLE_SLOTS: usize = 4;
+
+fn snapshot_mode() -> bool {
+    std::env::var_os("OC_ROUTER_SNAPSHOT").is_some()
+}
 const NAV: &[(Page, &str, &str)] = &[
     (
         Page::Sessions,
@@ -114,6 +120,8 @@ struct SessionRow {
 struct State {
     enabled: bool,
     page: Page,
+    routing_dir: PathBuf,
+    routing_error: Option<String>,
     tier_idx: usize,
     open_slot: Option<usize>,
     slot_model_idx: [[usize; SLOTS.len()]; TIERS.len()],
@@ -127,12 +135,20 @@ struct State {
 
 impl Default for State {
     fn default() -> Self {
-        Self {
+        let routing_dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
+            })
+            .join("opencode/routing");
+        let mut state = Self {
             enabled: true,
             page: Page::Sessions,
+            routing_dir: routing_dir.clone(),
+            routing_error: None,
             tier_idx: 0,
             open_slot: None,
-            slot_model_idx: [[0, 1, 2, 3, 2], [0, 1, 2, 3, 2], [0, 1, 0, 1, 0]],
+            slot_model_idx: DEFAULT_SLOT_MODEL_IDX,
             selected_session: 0,
             // shortcut: elenchi e spostamenti simulati come nella preview, collegarli al gestore di OpenCode quando disponibile.
             skills: Catalog::new(
@@ -202,7 +218,11 @@ impl Default for State {
                     seen: "ieri",
                 },
             ],
+        };
+        if !cfg!(test) && !snapshot_mode() {
+            state.load_routing();
         }
+        state
     }
 }
 
@@ -521,10 +541,68 @@ impl State {
             self.selected_session = index;
         }
     }
+    fn load_routing(&mut self) {
+        if let Ok(target) = std::fs::read_link(self.routing_dir.join("active")) {
+            if let Some(name) = target.file_name().and_then(|n| n.to_str()) {
+                if let Some(index) = TIERS.iter().position(|tier| tier.0 == name) {
+                    self.tier_idx = index;
+                }
+            }
+        }
+        for (tier_idx, (tier, _)) in TIERS.iter().enumerate() {
+            for (slot_idx, slot) in SLOTS.iter().enumerate() {
+                if let Ok(value) = std::fs::read_to_string(self.routing_dir.join(tier).join(slot)) {
+                    let model = value.trim();
+                    if let Some(index) = models_for_tier(tier)
+                        .iter()
+                        .position(|candidate| *candidate == model)
+                    {
+                        self.slot_model_idx[tier_idx][slot_idx] = index;
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    fn write_slot(&mut self, slot: usize, model: &str) -> Result<(), String> {
+        let tier = TIERS[self.tier_idx].0;
+        let path = self.routing_dir.join(tier).join(SLOTS[slot]);
+        let temp = path.with_extension(format!("tmp-{}", std::process::id()));
+        std::fs::write(&temp, format!("{model}\n")).map_err(|e| e.to_string())?;
+        std::fs::rename(&temp, &path).map_err(|e| e.to_string())?;
+        let _ = std::process::Command::new("opencode").arg("reload").spawn();
+        Ok(())
+    }
+
     fn select_tier(&mut self, index: usize) {
-        if self.enabled && index < TIERS.len() {
+        if !self.enabled || index >= TIERS.len() {
+            return;
+        }
+        if cfg!(test) || snapshot_mode() {
             self.tier_idx = index;
             self.open_slot = None;
+            return;
+        }
+        let tier = TIERS[index].0;
+        let script = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join(".local/bin/oc-tier");
+        let result = if script.is_file() {
+            std::process::Command::new(script).arg(tier).status()
+        } else {
+            std::process::Command::new("oc-tier").arg(tier).status()
+        };
+        match result {
+            Ok(status) if status.success() => {
+                self.tier_idx = index;
+                self.routing_error = None;
+                self.open_slot = None;
+                self.load_routing();
+            }
+            Ok(status) => self.routing_error = Some(format!("oc-tier: {status}")),
+            Err(error) => self.routing_error = Some(format!("oc-tier: {error}")),
         }
     }
     fn models(&self) -> &'static [&'static str] {
@@ -540,7 +618,19 @@ impl State {
             && self.enabled
             && index < self.models().len()
         {
-            self.slot_model_idx[self.tier_idx][slot] = index;
+            let model = self.models()[index];
+            if cfg!(test) || snapshot_mode() {
+                self.slot_model_idx[self.tier_idx][slot] = index;
+                self.open_slot = None;
+                return;
+            }
+            match self.write_slot(slot, model) {
+                Ok(()) => {
+                    self.slot_model_idx[self.tier_idx][slot] = index;
+                    self.routing_error = None;
+                }
+                Err(error) => self.routing_error = Some(format!("Salvataggio modello: {error}")),
+            }
             self.open_slot = None;
         }
     }
@@ -658,7 +748,8 @@ fn router_page(s: &State) -> El {
         .child(el().h(6.))
         .child(grid)
         .child(el().h(4.))
-        .child(note(r#"Preview HTML. Liste modelli reali da ~/.config/opencode/routing. "final-review" removibile in Fase 2. App rune aggiornata solo su tua richiesta."#))
+        .child(note("Modelli collegati ai file ~/.config/opencode/routing/<tier>/<slot>. OpenCode viene ricaricato dopo ogni modifica."))
+        .child(if let Some(error) = &s.routing_error { note(error) } else { el() })
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {

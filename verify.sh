@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 echo '432a98f6f315cb2ca126dacfd93c6b0aecdf71100c76cab9d3c22c121de1518d  ui-preview.html' | sha256sum -c -
 sed -n '/^#\[cfg(test)\]/,$p' src/main.rs | sha256sum -c <(echo '217b236fd6e6d5fa3882954735d0a63ec1e90a5c944a777d6d51ee74b24b00b2  -')
-sed -n '/^# Controlli Rune/,$p' "$0" | sha256sum -c <(echo '34a894333e7e067073bd93db994292ad4b50ca9e6a3524e52497635b7f36e453  -')
+sed -n '/^# Controlli Rune/,$p' "$0" | sha256sum -c <(echo '980676efbfe5f9d7e79323db18c11d5e20e81eab3df0820848ebed52d9e73f59  -')
 cargo test --locked --offline
 cargo build --release --locked --offline
 cargo build --locked --offline
@@ -13,6 +13,7 @@ trap 'rm -rf "$tmp"' EXIT
 # I tre elenchi del mock hanno lo stesso layout e stati indipendenti dal routing.
 python3 -I - "$tmp" "${CARGO_TARGET_DIR:-target}/debug/routing-ui" <<'PY'
 import json
+import os
 import re
 import subprocess
 import sys
@@ -74,6 +75,7 @@ PY
 # Controlli Rune su viewport, albero e clic reali. Solo libreria standard.
 python3 -I - "$tmp" "${CARGO_TARGET_DIR:-target}/debug/routing-ui" <<'PY'
 import json
+import os
 import re
 import subprocess
 import sys
@@ -97,7 +99,8 @@ def render(*clicks, height=460):
         cmd.extend(["--script", script, "--at", str(len(events)*0.5 + 1)])
     if height != 460:
         cmd.extend(["--size", f"940x{height}"])
-    result = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)
+    result = subprocess.run(cmd, stderr=subprocess.PIPE, text=True,
+                            env={**os.environ, "OC_ROUTER_SNAPSHOT": "1"})
     assert result.returncode == 0, result.stderr
     assert png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
     doc = json.loads(tree.read_text())
@@ -153,7 +156,7 @@ router = render("tab-Router", height=540)
 header(router, 1)
 typography(router, "Tier", 13, 600)
 typography(router, "Modello", 12, 400, "#b8b8b8")
-typography(router, notes[0], 12, 400, "#888888")
+typography(router, "Modelli collegati ai file ~/.config/opencode/routing/<tier>/<slot>. OpenCode viene ricaricato dopo ogni modifica.", 12, 400, "#888888")
 cards = [e for e in router if e["fill"] == "#252528ff"]
 slots = ["coding", "coding-fast", "review", "search"]
 assert len(cards) == len(slots)
