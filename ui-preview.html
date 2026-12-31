@@ -41,6 +41,11 @@
     .pill.idle { background:#3a3a3d; color:#cfcfcf; }
     .section-title { font-size:13px; font-weight:600; margin:6px 0 8px; }
     .hidden { display:none; }
+    .skill-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:10px; }
+    .skill-card { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:10px 12px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+    .skill-card .name { font-size:13px; font-weight:600; word-break:break-word; }
+    .skill-card.off { opacity:0.55; }
+    .skill-meta { font-size:12px; color:var(--muted); margin-bottom:8px; }
   </style>
 </head>
 <body>
@@ -58,7 +63,7 @@
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-ad-2"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M11.933 5h-6.933v16h13v-8"/><path d="M14 17h-5"/><path d="M9 13h5v-4h-5v4"/><path d="M15 5v-2"/><path d="M18 6l2 -2"/><path d="M19 9h2"/></svg>
           </button>
           <!-- <img src="./ad-2.png" alt="ad-2"> <img src="./ad-2.svg" alt="ad-2"> -->
-          <button id="tab-puzzle" title="Exstension">
+          <button id="tab-puzzle" title="Plugin">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-puzzle"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M4 7h3a1 1 0 0 0 1 -1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0 -1 1v3a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-1a2 2 0 0 0 -4 0v1a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h1a2 2 0 0 0 0 -4h-1a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1"/></svg>
           </button>
           <!-- <img src="./puzzle.png" alt="puzzle"> <img src="./puzzle.svg" alt="puzzle"> -->
@@ -95,6 +100,48 @@
       <div id="session-detail" class="slot" style="margin-top:12px;"></div>
       <div class="note">Preview: dati mock basati sul modello sessioni di opencode_tray (sessione live = heartbeat recente; altrimenti inattiva). Clicca una sessione per il dettaglio. Fonte logica: /home/mark/git/opencode_tray (core.js/README).</div>
     </div>
+
+    <!--
+      Skill ON/OFF: toggle sposta la cartella skill tra i path:
+        ON  -> /home/mark/git/DotFiles/.config/opencode/skills/<name>
+        OFF -> /home/mark/git/DotFiles/.config/opencode/backup-skill/off/<name>
+      In questa preview il toggle aggiorna solo lo stato in memoria; l'integrazione reale deve eseguire lo spostamento (mv) tra i due path.
+    -->
+    <div id="page-ad" class="hidden">
+      <div class="section-title">Skills</div>
+      <div class="skill-meta">ON: /home/mark/git/DotFiles/.config/opencode/skills · OFF: /home/mark/git/DotFiles/.config/opencode/backup-skill/off</div>
+      <div id="skills-grid" class="skill-grid"></div>
+      <div id="skill-action" class="note"></div>
+      <div class="note">Preview: il toggle simula lo spostamento; integrazione reale = mv tra i due path (vedi commento HTML).</div>
+    </div>
+
+    <!--
+      Plugin ON/OFF: toggle sposta il file/cartella plugin tra i path:
+        ON  -> /home/mark/.config/opencode/plugins/<name>
+        OFF -> /home/mark/.config/opencode/plugins-off/<name>
+      In questa preview il toggle aggiorna solo lo stato in memoria; l'integrazione reale deve eseguire lo spostamento (mv) tra i due path.
+    -->
+    <div id="page-puzzle" class="hidden">
+      <div class="section-title">Plugin</div>
+      <div class="skill-meta">ON: /home/mark/.config/opencode/plugins · OFF: /home/mark/.config/opencode/plugins-off</div>
+      <div id="plugins-grid" class="skill-grid"></div>
+      <div id="plugin-action" class="note"></div>
+      <div class="note">Preview: il toggle simula lo spostamento; integrazione reale = mv tra i due path (vedi commento HTML).</div>
+    </div>
+
+    <!--
+      Agent ON/OFF: toggle sposta il file agente tra i path:
+        ON  -> /home/mark/.config/opencode/agents/<name>
+        OFF -> /home/mark/.config/opencode/agents-off/<name>
+      In questa preview il toggle aggiorna solo lo stato in memoria; l'integrazione reale deve eseguire lo spostamento (mv) tra i due path.
+    -->
+    <div id="page-bot" class="hidden">
+      <div class="section-title">Agents</div>
+      <div class="skill-meta">ON: /home/mark/.config/opencode/agents · OFF: /home/mark/.config/opencode/agents-off</div>
+      <div id="agents-grid" class="skill-grid"></div>
+      <div id="agent-action" class="note"></div>
+      <div class="note">Preview: il toggle simula lo spostamento; integrazione reale = mv tra i due path (vedi commento HTML).</div>
+    </div>
   </main>
 
   <script>
@@ -119,6 +166,24 @@
       { live: false, project: "rune", sid: "/home/mark/git/rune", activity: "idle", seen: "ieri", model: "opencode/muse-ember-1.1-free", detail: "misti" },
     ];
     let selectedSession = 0;
+
+    // shortcut: elenco statico letto dai path locali; upgrade leggendo le cartelle a runtime.
+    const SKILLS_ON_PATH = "/home/mark/git/DotFiles/.config/opencode/skills";
+    const SKILLS_OFF_PATH = "/home/mark/git/DotFiles/.config/opencode/backup-skill/off";
+    const SKILLS_ON = ["agentic-coding-dogma", "bloodbrowser-docs-scrape", "security-audit-skill", "skill-creator", "ui-visual-check", "vibecode-rescue"];
+    const SKILLS_OFF = [];
+
+    // shortcut: elenco statico letto dai path locali; upgrade leggendo le cartelle a runtime.
+    const PLUGINS_ON_PATH = "/home/mark/.config/opencode/plugins";
+    const PLUGINS_OFF_PATH = "/home/mark/.config/opencode/plugins-off";
+    const PLUGINS_ON = ["enforce-edit.ts", "opencode-tray.js"];
+    const PLUGINS_OFF = [];
+
+    // shortcut: elenco statico letto dai path locali; upgrade leggendo le cartelle a runtime.
+    const AGENTS_ON_PATH = "/home/mark/.config/opencode/agents";
+    const AGENTS_OFF_PATH = "/home/mark/.config/opencode/agents-off";
+    const AGENTS_ON = ["agentic-coding-dogma.md", "bluefin-linux-pro.md", "harness-auditor.md", "harness-evolver.md", "security-auditor.md", "vibecode-rescue.md", "vibe-phase-reviewer.md"];
+    const AGENTS_OFF = [];
 
     let enabled = true;
     let tierIdx = 0;
@@ -192,20 +257,128 @@
       ` : '<div class="small">Nessuna sessione selezionata.</div>';
     }
 
+    function renderSkills() {
+      const cards = [
+        ...SKILLS_ON.map(name => ({ name, on: true })),
+        ...SKILLS_OFF.map(name => ({ name, on: false })),
+      ];
+      document.getElementById('skills-grid').innerHTML = cards.length
+        ? cards.map(s => `
+          <div class="skill-card ${s.on ? 'on' : 'off'}">
+            <span class="name">${s.name}</span>
+            <label class="toggle" title="${s.on ? 'ON' : 'OFF'}">
+              <span class="switch">
+                <input type="checkbox" data-skill="${s.name}" ${s.on ? 'checked' : ''}>
+                <span class="slider"></span>
+              </span>
+            </label>
+          </div>`).join('')
+        : '<div class="skill-meta">Nessuna skill trovata.</div>';
+
+      document.querySelectorAll('input[data-skill]').forEach(el => el.onchange = e => {
+        const name = e.target.dataset.skill;
+        const toOn = e.target.checked;
+        const from = toOn ? SKILLS_OFF : SKILLS_ON;
+        const to = toOn ? SKILLS_ON : SKILLS_OFF;
+        const i = from.indexOf(name);
+        if (i >= 0) from.splice(i, 1);
+        if (!to.includes(name)) to.push(name);
+        const src = toOn ? SKILLS_OFF_PATH : SKILLS_ON_PATH;
+        const dst = toOn ? SKILLS_ON_PATH : SKILLS_OFF_PATH;
+        document.getElementById('skill-action').textContent = `Azione: mv "${src}/${name}" "${dst}/${name}"`;
+        renderSkills();
+      });
+    }
+
+    function renderPlugins() {
+      const cards = [
+        ...PLUGINS_ON.map(name => ({ name, on: true })),
+        ...PLUGINS_OFF.map(name => ({ name, on: false })),
+      ];
+      document.getElementById('plugins-grid').innerHTML = cards.length
+        ? cards.map(s => `
+          <div class="skill-card ${s.on ? 'on' : 'off'}">
+            <span class="name">${s.name}</span>
+            <label class="toggle" title="${s.on ? 'ON' : 'OFF'}">
+              <span class="switch">
+                <input type="checkbox" data-plugin="${s.name}" ${s.on ? 'checked' : ''}>
+                <span class="slider"></span>
+              </span>
+            </label>
+          </div>`).join('')
+        : '<div class="skill-meta">Nessun plugin trovato.</div>';
+
+      document.querySelectorAll('input[data-plugin]').forEach(el => el.onchange = e => {
+        const name = e.target.dataset.plugin;
+        const toOn = e.target.checked;
+        const from = toOn ? PLUGINS_OFF : PLUGINS_ON;
+        const to = toOn ? PLUGINS_ON : PLUGINS_OFF;
+        const i = from.indexOf(name);
+        if (i >= 0) from.splice(i, 1);
+        if (!to.includes(name)) to.push(name);
+        const src = toOn ? PLUGINS_OFF_PATH : PLUGINS_ON_PATH;
+        const dst = toOn ? PLUGINS_ON_PATH : PLUGINS_OFF_PATH;
+        document.getElementById('plugin-action').textContent = `Azione: mv "${src}/${name}" "${dst}/${name}"`;
+        renderPlugins();
+      });
+    }
+
+    function renderAgents() {
+      const cards = [
+        ...AGENTS_ON.map(name => ({ name, on: true })),
+        ...AGENTS_OFF.map(name => ({ name, on: false })),
+      ];
+      document.getElementById('agents-grid').innerHTML = cards.length
+        ? cards.map(s => `
+          <div class="skill-card ${s.on ? 'on' : 'off'}">
+            <span class="name">${s.name}</span>
+            <label class="toggle" title="${s.on ? 'ON' : 'OFF'}">
+              <span class="switch">
+                <input type="checkbox" data-agent="${s.name}" ${s.on ? 'checked' : ''}>
+                <span class="slider"></span>
+              </span>
+            </label>
+          </div>`).join('')
+        : '<div class="skill-meta">Nessun agent trovato.</div>';
+
+      document.querySelectorAll('input[data-agent]').forEach(el => el.onchange = e => {
+        const name = e.target.dataset.agent;
+        const toOn = e.target.checked;
+        const from = toOn ? AGENTS_OFF : AGENTS_ON;
+        const to = toOn ? AGENTS_ON : AGENTS_OFF;
+        const i = from.indexOf(name);
+        if (i >= 0) from.splice(i, 1);
+        if (!to.includes(name)) to.push(name);
+        const src = toOn ? AGENTS_OFF_PATH : AGENTS_ON_PATH;
+        const dst = toOn ? AGENTS_ON_PATH : AGENTS_OFF_PATH;
+        document.getElementById('agent-action').textContent = `Azione: mv "${src}/${name}" "${dst}/${name}"`;
+        renderAgents();
+      });
+    }
+
     function showPage(p) {
       page = p;
       const isRouter = p === 'router';
       const isSessions = p === 'sessions';
+      const isAd = p === 'ad';
+      const isPuzzle = p === 'puzzle';
+      const isBot = p === 'bot';
       document.getElementById('page-router').classList.toggle('hidden', !isRouter);
       document.getElementById('page-sessions').classList.toggle('hidden', !isSessions);
+      document.getElementById('page-ad').classList.toggle('hidden', !isAd);
+      document.getElementById('page-puzzle').classList.toggle('hidden', !isPuzzle);
+      document.getElementById('page-bot').classList.toggle('hidden', !isBot);
       document.getElementById('tab-router').classList.toggle('active', isRouter);
       document.getElementById('tab-sessions').classList.toggle('active', isSessions);
-      document.getElementById('tab-ad').classList.toggle('active', p === 'ad');
-      document.getElementById('tab-puzzle').classList.toggle('active', p === 'puzzle');
-      document.getElementById('tab-bot').classList.toggle('active', p === 'bot');
-      const titles = { router: 'OC Router', sessions: 'INFO sessioni', ad: 'Skill', puzzle: 'Exstension', bot: 'Agents' };
+      document.getElementById('tab-ad').classList.toggle('active', isAd);
+      document.getElementById('tab-puzzle').classList.toggle('active', isPuzzle);
+      document.getElementById('tab-bot').classList.toggle('active', isBot);
+      const titles = { router: 'OC Router', sessions: 'INFO sessioni', ad: 'Skill', puzzle: 'Plugin', bot: 'Agents' };
       document.getElementById('page-title').textContent = titles[p] || 'INFO sessioni';
       if (isSessions) renderSessions();
+      if (isAd) renderSkills();
+      if (isPuzzle) renderPlugins();
+      if (isBot) renderAgents();
     }
 
     document.getElementById('tab-router').onclick = () => showPage('router');
