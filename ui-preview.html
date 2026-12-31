@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OC Router - preview</title>
+  <style>
+    :root { --bg:#1c1c1e; --text:#f2f2f2; --muted:#b8b8b8; --accent:#3b82f6; --panel:#252528; --border:#3a3a3d; }
+    body { margin:0; min-height:100vh; display:grid; place-items:center; background:#111; font-family:ui-sans-serif,system-ui,-apple-system,sans-serif; color:var(--text); }
+    .app { width:940px; min-height:460px; background:var(--bg); padding:20px; box-sizing:border-box; display:flex; flex-direction:column; gap:14px; border:1px solid #333; }
+    h1 { margin:0; font-size:20px; font-weight:600; }
+    .top { display:flex; align-items:center; justify-content:space-between; gap:16px; }
+    .left { display:flex; align-items:center; gap:14px; }
+    .nav { display:flex; gap:6px; }
+    .nav button { width:36px; height:36px; display:grid; place-items:center; background:transparent; color:var(--muted); border:1px solid var(--border); border-radius:8px; cursor:pointer; }
+    .nav button.active { color:var(--text); background:#2a2f3a; border-color:#4b6ea8; }
+    .nav svg { width:20px; height:20px; }
+    .toggle { display:inline-flex; align-items:center; gap:10px; font-size:13px; }
+    .switch { position:relative; width:42px; height:24px; display:inline-block; }
+    .switch input { opacity:0; width:0; height:0; }
+    .slider { position:absolute; inset:0; background:#555; border-radius:24px; cursor:pointer; transition:.15s; }
+    .slider::before { content:""; position:absolute; width:18px; height:18px; left:3px; top:3px; background:#fff; border-radius:50%; transition:.15s; }
+    .switch input:checked + .slider { background:var(--accent); }
+    .switch input:checked + .slider::before { transform:translateX(18px); }
+    .group-title { font-size:13px; font-weight:600; margin-bottom:6px; }
+    .options { display:flex; gap:16px; flex-wrap:wrap; }
+    label.radio { font-size:13px; display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+    input[type="radio"] { accent-color:var(--accent); }
+    .slots { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+    .slot { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:10px 12px; }
+    .slot label { display:block; font-size:12px; color:var(--muted); margin-bottom:6px; }
+    .slot .name { font-size:13px; font-weight:600; margin-bottom:6px; }
+    select { width:100%; height:32px; background:#1a1a1c; color:var(--text); border:1px solid #555; border-radius:6px; padding:0 8px; font-size:13px; }
+    .disabled { opacity:0.45; }
+    .note { margin-top:4px; font-size:12px; color:#888; }
+    table { width:100%; border-collapse:collapse; font-size:13px; }
+    th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); }
+    th { color:var(--muted); font-weight:600; font-size:12px; }
+    .pill { display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; }
+    .pill.live { background:#1f4d2a; color:#9be3a6; }
+    .pill.idle { background:#3a3a3d; color:#cfcfcf; }
+    .section-title { font-size:13px; font-weight:600; margin:6px 0 8px; }
+    .hidden { display:none; }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <div class="top">
+      <div class="left">
+        <div class="nav">
+          <button id="tab-sessions" class="active" title="INFO sessioni">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M3 9.101v5.798c0 .53 .211 1.039 .586 1.415l4.1 4.1c.375 .375 .884 .586 1.415 .586h5.799c.53 0 1.039 -.211 1.414 -.586l4.1 -4.1c.375 -.375 .586 -.884 .586 -1.415v-5.798c0 -.53 -.211 -1.039 -.586 -1.415l-4.1 -4.1c-.375 -.375 -.884 -.586 -1.414 -.586l-5.799 0c-.53 0 -1.039 .211 -1.415 .586l-4.1 4.1c-.375 .375 -.586 .884 -.586 1.415"/><path d="M12 9h.01"/><path d="M11 12h1v4h1"/></svg>
+          </button>
+          <button id="tab-router" title="OC Router">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M8 3h-5v5"/><path d="M16 3h5v5"/><path d="M3 3l7.536 7.536a5 5 0 0 1 1.464 3.534v6.93"/><path d="M18 6.01v-.01"/><path d="M16 8.02v-.01"/><path d="M14 10v.01"/></svg>
+          </button>
+          <button id="tab-ad" title="skill">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-ad-2"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M11.933 5h-6.933v16h13v-8"/><path d="M14 17h-5"/><path d="M9 13h5v-4h-5v4"/><path d="M15 5v-2"/><path d="M18 6l2 -2"/><path d="M19 9h2"/></svg>
+          </button>
+          <!-- <img src="./ad-2.png" alt="ad-2"> <img src="./ad-2.svg" alt="ad-2"> -->
+          <button id="tab-puzzle" title="estensioni">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-puzzle"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M4 7h3a1 1 0 0 0 1 -1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0 -1 1v3a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-1a2 2 0 0 0 -4 0v1a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h1a2 2 0 0 0 0 -4h-1a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1"/></svg>
+          </button>
+          <!-- <img src="./puzzle.png" alt="puzzle"> <img src="./puzzle.svg" alt="puzzle"> -->
+          <button id="tab-bot" title="agents">
+            <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-bot-id"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M7 10.5c0 -.828 .746 -1.5 1.667 -1.5h6.666c.92 0 1.667 .672 1.667 1.5v3c0 .828 -.746 1.5 -1.667 1.5h-6.666c-.92 0 -1.667 -.672 -1.667 -1.5v-3"/><path d="M12 7v2"/><path d="M10 12v.01"/><path d="M14 12v.01"/><path d="M4 8v-2a2 2 0 0 1 2 -2h2"/><path d="M4 16v2a2 2 0 0 0 2 2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M16 20h2a2 2 0 0 0 2 -2v-2"/></svg>
+          </button>
+          <!-- <img src="./bot-id.png" alt="bot-id"> <img src="./bot-id.svg" alt="bot-id"> -->
+        </div>
+        <h1 id="page-title">INFO sessioni</h1>
+      </div>
+      <label class="toggle">
+        <span id="toggle-label">Routing attivo</span>
+        <span class="switch"><input type="checkbox" id="enabled" checked><span class="slider"></span></span>
+      </label>
+    </div>
+
+    <div id="page-router" class="hidden">
+      <div class="group">
+        <div class="group-title">Tier</div>
+        <div class="options" id="tier-options"></div>
+      </div>
+      <div style="height:10px"></div>
+      <div class="group-title">Modelli per slot (tier: <span id="tier-name"></span>)</div>
+      <div class="slots" id="slots"></div>
+      <div class="note">Preview HTML. Liste modelli reali da ~/.config/opencode/routing. "final-review" removibile in Fase 2. App rune aggiornata solo su tua richiesta.</div>
+    </div>
+
+    <div id="page-sessions">
+      <div class="section-title">Sessioni OpenCode (attive e non)</div>
+      <table>
+        <thead><tr><th>Stato</th><th>Progetto</th><th style="width:320px">Path (sessione)</th><th style="width:170px">Cosa sta facendo</th><!-- aggiornato in tempo reale --><th>Ultimo segnale</th></tr></thead>
+        <tbody id="sessions-body"></tbody>
+      </table>
+      <div id="session-detail" class="slot" style="margin-top:12px;"></div>
+      <div class="note">Preview: dati mock basati sul modello sessioni di opencode_tray (sessione live = heartbeat recente; altrimenti inattiva). Clicca una sessione per il dettaglio. Fonte logica: /home/mark/git/opencode_tray (core.js/README).</div>
+    </div>
+  </main>
+
+  <script>
+    const DATA = {"opencode": {"coding": "opencode/mimo-v2.6-flash-free", "coding-fast": "opencode/muse-ember-1.1-free", "review": "opencode/deepseek-v4.1-flash-free", "review-final": "opencode/deepseek-v4.1-flash-free", "search": "opencode/hy4-flash-free"}, "openrouter": {"coding": "console-openrouter/xiaomi/mimo-v2.6-flash", "coding-fast": "console-openrouter/meta/muse-ember-1.1", "review": "console-openrouter/deepseek/deepseek-v4.1-flash-1214", "review-final": "console-openrouter/deepseek/deepseek-v4.1-flash-1214", "search": "console-openrouter/tencent/hy4.1-flash"}, "free": {"coding": "opencode/subq-savant-1.4-free", "coding-fast": "console-openrouter/nvidia/nemotron-3.5-lightning:free", "review": "opencode/subq-savant-1.4-free", "review-final": "opencode/subq-savant-1.4-free", "search": "console-openrouter/nvidia/nemotron-3.5-lightning:free"}};
+    const POSSIBLE = {"opencode": ["opencode/mimo-v2.6-flash-free", "opencode/muse-ember-1.1-free", "opencode/deepseek-v4.1-flash-free", "opencode/hy4-flash-free"], "openrouter": ["console-openrouter/xiaomi/mimo-v2.6-flash", "console-openrouter/meta/muse-ember-1.1", "console-openrouter/deepseek/deepseek-v4.1-flash-1214", "console-openrouter/tencent/hy4.1-flash"], "free": ["opencode/subq-savant-1.4-free", "console-openrouter/nvidia/nemotron-3.5-lightning:free"]};
+    const TIERS = [
+      { id: "opencode", label: "OpenCode" },
+      { id: "openrouter", label: "OpenRouter" },
+      { id: "free", label: "complete free" },
+    ];
+    const SLOTS = [
+      { id: "coding", label: "coding" },
+      { id: "coding-fast", label: "coding-fast" },
+      { id: "review", label: "review" },
+      { id: "search", label: "search" },
+    ];
+    // shortcut: sessioni mock per preview; upgrade collegando lo stato reale (state file / listener).
+    const SESSIONS = [
+      { live: true, project: "oc-router", sid: "/home/mark/git/oc-router", activity: "working", seen: "ora", model: "opencode/mimo-v2.6-flash-free", detail: "coding" },
+      { live: true, project: "opencode_tray", sid: "/home/mark/git/opencode_tray", activity: "idle", seen: "12s fa", model: "opencode/hy4-flash-free", detail: "subagenti" },
+      { live: false, project: "clone-batle/hello", sid: "/home/mark/git/clone-batle/hello", activity: "idle", seen: "2h fa", model: "opencode/deepseek-v4.1-flash-free", detail: "review" },
+      { live: false, project: "rune", sid: "/home/mark/git/rune", activity: "idle", seen: "ieri", model: "opencode/muse-ember-1.1-free", detail: "misti" },
+    ];
+    let selectedSession = 0;
+
+    let enabled = true;
+    let tierIdx = 0;
+    let page = 'sessions';
+    const selected = JSON.parse(JSON.stringify(DATA));
+
+    function currentTier() { return TIERS[tierIdx].id; }
+    function modelsForTier(tier) { return POSSIBLE[tier] || []; }
+    function getModel(slotId, tierId) {
+      const m = (selected[tierId] || {})[slotId] || '';
+      const list = modelsForTier(tierId);
+      return list.includes(m) ? m : (list[0] || '');
+    }
+
+    function renderRouter() {
+      document.getElementById('toggle-label').textContent = enabled ? 'Routing attivo' : 'Routing disattivato';
+      document.getElementById('content')?.classList; // noop guard
+      document.getElementById('page-router').classList.toggle('disabled', !enabled);
+
+      document.getElementById('tier-options').innerHTML = TIERS.map((t, i) =>
+        `<label class="radio"><input type="radio" name="tier" value="${i}" ${i===tierIdx?'checked':''} ${!enabled?'disabled':''}>${t.label}</label>`
+      ).join('');
+      const tier = currentTier();
+      document.getElementById('tier-name').textContent = TIERS[tierIdx].label;
+
+      const opts = modelsForTier(tier);
+      document.getElementById('slots').innerHTML = SLOTS.map(slot => {
+        const val = getModel(slot.id, tier);
+        const options = opts.map(m => `<option value="${m}" ${m===val?'selected':''}>${m}</option>`).join('');
+        return `<div class="slot">
+          <div class="name">${slot.label}</div>
+          <label for="sel-${slot.id}">Modello</label>
+          <select id="sel-${slot.id}" data-slot="${slot.id}" ${!enabled?'disabled':''}>${options}</select>
+        </div>`;
+      }).join('');
+
+      document.querySelectorAll('input[name="tier"]').forEach(el => el.onchange = e => { tierIdx = +e.target.value; renderRouter(); });
+      document.querySelectorAll('select[data-slot]').forEach(el => el.onchange = e => {
+        selected[tier] = selected[tier] || {};
+        selected[tier][e.target.dataset.slot] = e.target.value;
+      });
+    }
+
+    const DETAIL_COLORS = {
+      "coding":      { bg: "#1e3a5f", fg: "#8ec5ff" },
+      "coding-fast": { bg: "#3a2a12", fg: "#ffcc7a" },
+      "review":      { bg: "#2a1f4a", fg: "#c3a6ff" },
+      "search":      { bg: "#123a2a", fg: "#7ee0b0" },
+      "subagenti":   { bg: "#3a1a2a", fg: "#ff9fc0" },
+      "misti":       { bg: "#3a3520", fg: "#f0e08a" },
+    };
+    function detailChip(kind) {
+      const c = DETAIL_COLORS[kind] || { bg: "#333", fg: "#eee" };
+      return `<span style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:13px;font-weight:600;background:${c.bg};color:${c.fg};">${kind}</span>`;
+    }
+    function renderSessions() {
+      document.getElementById('sessions-body').innerHTML = SESSIONS.map((s, i) => `
+        <tr data-i="${i}" style="cursor:pointer;${i===selectedSession?'background:#2a2f3a;':''}">
+          <td><span class="pill ${s.live ? 'live' : 'idle'}">${s.live ? 'attiva' : 'non attiva'}</span></td>
+          <td>${s.project}</td>
+          <td>${s.sid}</td>
+          <td>${detailChip(s.detail)}</td>
+          <td>${s.seen}</td>
+        </tr>`).join('');
+      document.querySelectorAll('#sessions-body tr[data-i]').forEach(tr => tr.onclick = () => { selectedSession = +tr.dataset.i; renderSessions(); });
+      const s = SESSIONS[selectedSession] || SESSIONS[0];
+      document.getElementById('session-detail').innerHTML = s ? `
+        <div class="name">Dettaglio sessione: ${s.project} (${s.sid})</div>
+        <div style="font-size:16px;margin-top:10px;">Modello attivo: <strong>${s.model}</strong></div>
+        <div style="font-size:16px;margin-top:8px;display:flex;align-items:center;gap:10px;">Cosa sta facendo: ${detailChip(s.detail)}</div>
+      ` : '<div class="small">Nessuna sessione selezionata.</div>';
+    }
+
+    function showPage(p) {
+      page = p;
+      const isRouter = p === 'router';
+      const isSessions = p === 'sessions';
+      document.getElementById('page-router').classList.toggle('hidden', !isRouter);
+      document.getElementById('page-sessions').classList.toggle('hidden', !isSessions);
+      document.getElementById('tab-router').classList.toggle('active', isRouter);
+      document.getElementById('tab-sessions').classList.toggle('active', isSessions);
+      document.getElementById('tab-ad').classList.toggle('active', p === 'ad');
+      document.getElementById('tab-puzzle').classList.toggle('active', p === 'puzzle');
+      document.getElementById('tab-bot').classList.toggle('active', p === 'bot');
+      const titles = { router: 'OC Router', sessions: 'INFO sessioni', ad: 'skill', puzzle: 'estensioni', bot: 'agents' };
+      document.getElementById('page-title').textContent = titles[p] || 'INFO sessioni';
+      if (isSessions) renderSessions();
+    }
+
+    document.getElementById('tab-router').onclick = () => showPage('router');
+    document.getElementById('tab-sessions').onclick = () => showPage('sessions');
+    document.getElementById('tab-ad').onclick = () => showPage('ad');
+    document.getElementById('tab-puzzle').onclick = () => showPage('puzzle');
+    document.getElementById('tab-bot').onclick = () => showPage('bot');
+    document.getElementById('enabled').onchange = e => { enabled = e.target.checked; renderRouter(); };
+    renderRouter();
+    renderSessions();
+    showPage('sessions');
+  </script>
+</body>
+</html>
