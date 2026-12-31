@@ -10,6 +10,67 @@ cargo build --locked --offline
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# I tre elenchi del mock hanno lo stesso layout e stati indipendenti dal routing.
+python3 -I - "$tmp" "${CARGO_TARGET_DIR:-target}/debug/routing-ui" <<'PY'
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+tmp = Path(sys.argv[1])
+html = Path("ui-preview.html").read_text()
+titles = ["INFO sessioni", "OC Router", "Skill", "Plugin", "Agents"]
+card_width = (940 - 2 * 21 - 2 * 10) / 3
+
+def data(name):
+    return json.loads(re.search(rf"const {name} = (.*);", html)[1])
+
+def switches(nodes):
+    return [e for e in nodes if e["role"] == "switch" and e["label"] != "Routing"]
+
+for i, page in enumerate(("Skills", "Plugins", "Agents"), 2):
+    prefix = page.upper()
+    names = data(prefix + "_ON")
+    src, dst = data(prefix + "_ON_PATH"), data(prefix + "_OFF_PATH")
+    tab, first = "tab-" + page, names[0]
+    clicks = [tab, first, "routing", "tab-Sessions", tab, first]
+    script, tree = tmp / f"{page}-clicks.json", tmp / f"{page}.json"
+    script.write_text(json.dumps([{"t": 0.1 + n * 0.3, "type": "click", "key": key}
+                                  for n, key in enumerate(clicks)]))
+    result = subprocess.run([sys.argv[2], "--scale", "1", "--script", script,
+                             "--tree", tree, "--tree-at", "0.2,1.4", "--at", "2", "--settle"],
+                            stderr=subprocess.PIPE, text=True)
+    assert result.returncode == 0, result.stderr
+    before, off, on = [json.loads(path.read_text())["elements"]
+                       for path in (tmp / f"{page}.0.json", tmp / f"{page}.1.json", tree)]
+    tabs = [e for e in before if e["role"] == "tab"]
+    assert [e["label"] for e in tabs] == titles
+    assert tabs[i]["rect"] == [21 + 42*i, 21, 36, 36] and tabs[i]["fill"] == "#2a2f3aff"
+    assert tabs[i]["borderColor"] == "#4b6ea8ff"
+    assert any(e.get("text") == titles[i] and e["textStyle"]["size"] == 20 for e in before)
+    assert any(e.get("text") == f"ON: {src} · OFF: {dst}" for e in before)
+    assert [e["label"] for e in switches(before)] == names
+    assert [e["text"] for e in before if e.get("text") in names] == names
+    cards = [e for e in before if e["fill"] == "#252528ff"]
+    assert len(cards) == len(names)
+    for j, (card, control) in enumerate(zip(cards, switches(before))):
+        x, y, w, h = card["rect"]
+        assert abs(x - 21 - (j % 3) * (card_width + 10)) < 0.02
+        assert abs(w - card_width) < 0.02
+        assert y == 128 + (j // 3) * 56 and h == 46
+        assert control["rect"][2:] == [42, 24] and control["fill"] == "#3b82f6ff"
+    for nodes, start, end, color, opacity in ((off, src, dst, "#555555ff", 0.55),
+                                               (on, dst, src, "#3b82f6ff", 1.0)):
+        assert [e["label"] for e in switches(nodes)] == names[1:] + [first]
+        assert switches(nodes)[-1]["fill"] == color
+        card = next(e for e in nodes if e["path"].endswith("/card-" + first))
+        assert abs(card["opacity"] - opacity) < 0.001
+        assert any(e.get("text") == "Routing disattivato" for e in nodes)
+        assert any(e.get("text") == f'Azione: mv "{start}/{first}" "{end}/{first}"' for e in nodes)
+    print("OK", page, "ON → OFF → ON")
+PY
+
 # Controlli Rune su viewport, albero e clic reali. Solo libreria standard.
 python3 -I - "$tmp" "${CARGO_TARGET_DIR:-target}/debug/routing-ui" <<'PY'
 import json

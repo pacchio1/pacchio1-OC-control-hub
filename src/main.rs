@@ -4,7 +4,10 @@
 #![forbid(unsafe_code)]
 
 use rune::{AppSpec, Cx, El, col, el, row, text};
-use rune::{Color, Pixels, ScrollSpec, SurfaceFit, SvgRasterOptions, TextStyle};
+use rune::{
+    Color, Cursor, Curve, Easing, Pixels, ScrollSpec, Shape, SurfaceFit, SvgRasterOptions,
+    TextStyle, Tx,
+};
 
 // shortcut: modelli statici del mock, leggere la configurazione quando sarà collegato il router.
 const OPENCODE_MODELS: &[&str] = &[
@@ -43,12 +46,58 @@ const NAV: &[(Page, &str, &str)] = &[
         "OC Router",
         include_str!("../ICONS/route-alt-left.svg"),
     ),
+    (Page::Skills, "Skill", include_str!("../ICONS/ad-2.svg")),
+    (Page::Plugins, "Plugin", include_str!("../ICONS/puzzle.svg")),
+    (Page::Agents, "Agents", include_str!("../ICONS/bot-id.svg")),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Router,
     Sessions,
+    Skills,
+    Plugins,
+    Agents,
+}
+
+#[derive(Clone, Debug)]
+struct Catalog {
+    title: &'static str,
+    on_path: &'static str,
+    off_path: &'static str,
+    on: Vec<&'static str>,
+    off: Vec<&'static str>,
+    action: Option<String>,
+}
+
+impl Catalog {
+    fn new(
+        title: &'static str,
+        on_path: &'static str,
+        off_path: &'static str,
+        on: Vec<&'static str>,
+    ) -> Self {
+        Self {
+            title,
+            on_path,
+            off_path,
+            on,
+            off: vec![],
+            action: None,
+        }
+    }
+
+    fn toggle(&mut self, name: &str) {
+        let (from, to, src, dst) = if self.on.contains(&name) {
+            (&mut self.on, &mut self.off, self.on_path, self.off_path)
+        } else {
+            (&mut self.off, &mut self.on, self.off_path, self.on_path)
+        };
+        if let Some(index) = from.iter().position(|&item| item == name) {
+            to.push(from.remove(index));
+            self.action = Some(format!(r#"Azione: mv "{src}/{name}" "{dst}/{name}""#));
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +120,9 @@ struct State {
     selected_session: usize,
     // shortcut: sessioni del mock, sostituire quando sarà disponibile il listener.
     sessions: Vec<SessionRow>,
+    skills: Catalog,
+    plugins: Catalog,
+    agents: Catalog,
 }
 
 impl Default for State {
@@ -82,6 +134,40 @@ impl Default for State {
             open_slot: None,
             slot_model_idx: [[0, 1, 2, 3, 2], [0, 1, 2, 3, 2], [0, 1, 0, 1, 0]],
             selected_session: 0,
+            // shortcut: elenchi e spostamenti simulati come nella preview, collegarli al gestore di OpenCode quando disponibile.
+            skills: Catalog::new(
+                "Skills",
+                "/home/mark/git/DotFiles/.config/opencode/skills",
+                "/home/mark/git/DotFiles/.config/opencode/backup-skill/off",
+                vec![
+                    "agentic-coding-dogma",
+                    "bloodbrowser-docs-scrape",
+                    "security-audit-skill",
+                    "skill-creator",
+                    "ui-visual-check",
+                    "vibecode-rescue",
+                ],
+            ),
+            plugins: Catalog::new(
+                "Plugin",
+                "/home/mark/.config/opencode/plugins",
+                "/home/mark/.config/opencode/plugins-off",
+                vec!["enforce-edit.ts", "opencode-tray.js"],
+            ),
+            agents: Catalog::new(
+                "Agents",
+                "/home/mark/.config/opencode/agents",
+                "/home/mark/.config/opencode/agents-off",
+                vec![
+                    "agentic-coding-dogma.md",
+                    "bluefin-linux-pro.md",
+                    "harness-auditor.md",
+                    "harness-evolver.md",
+                    "security-auditor.md",
+                    "vibecode-rescue.md",
+                    "vibe-phase-reviewer.md",
+                ],
+            ),
             sessions: vec![
                 SessionRow {
                     live: true,
@@ -136,6 +222,10 @@ const ACCENT: u32 = 0x3b82f6;
 const PANEL: u32 = 0x252528;
 const BORDER: u32 = 0x3a3a3d;
 const SELECTED: u32 = 0x2a2f3a;
+// In Rune il bordo viene disegnato all'interno del padding.
+const INSET: f32 = 20. + 1.;
+const CARD_X: f32 = 12. + 1.;
+const SLOT_GAP: f32 = 12.;
 
 fn rgb(hex: u32) -> Color {
     Color::srgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
@@ -158,11 +248,18 @@ fn heading(value: impl Into<String>) -> El {
 fn note(value: &str) -> El {
     label(value, 12., 400., 0x888888).wrap().w_full()
 }
-fn card() -> El {
+fn section(title: &str) -> El {
     col()
         .w_full()
-        .px(12.)
-        .py(10.)
+        .pt(6.)
+        .child(heading(title).min_h(17.))
+        .child(el().h(8.))
+}
+fn card(layout: El) -> El {
+    layout
+        .w_full()
+        .px(CARD_X)
+        .py(10. + 1.)
         .radius(8.)
         .fill(rgb(PANEL))
         .border(1., rgb(BORDER))
@@ -229,11 +326,7 @@ fn sessions_page(s: &State) -> El {
         "Cosa sta facendo",
         "Ultimo segnale",
     ];
-    let mut list = col()
-        .w_full()
-        .child(el().h(6.))
-        .child(heading("Sessioni OpenCode (attive e non)"))
-        .child(el().h(8.))
+    let mut list = section("Sessioni OpenCode (attive e non)")
         .child(table_row(titles.map(|t| label(t, 12., 600., MUTED))));
     for (i, sess) in s.sessions.iter().enumerate() {
         let line = table_row([
@@ -245,6 +338,7 @@ fn sessions_page(s: &State) -> El {
         ])
         .key(sess.project)
         .focusable(true)
+        .checked(i == s.selected_session)
         .on_press(move |st: &mut State| st.select_session(i));
         list = list.child(if i == s.selected_session {
             line.fill(rgb(SELECTED))
@@ -255,7 +349,7 @@ fn sessions_page(s: &State) -> El {
     let Some(sess) = s.sessions.get(s.selected_session) else {
         return list.child(body("Nessuna sessione selezionata."));
     };
-    let detail = card()
+    let detail = card(col())
         .child(heading(format!(
             "Dettaglio sessione: {} ({})",
             sess.project, sess.path
@@ -286,13 +380,27 @@ fn icon(svg: &str, active: bool) -> Pixels {
     Pixels::from_rgba(w, h, rgba)
 }
 
+fn switch(on: bool) -> El {
+    el().size(42., 24.)
+        .radius(12.)
+        .fill(rgb(if on { ACCENT } else { 0x555555 }))
+        .child(
+            el().key("knob")
+                .size(18., 18.)
+                .radius(9.)
+                .fill(rgb(0xffffff))
+                .frame_motion(Curve::tween(0.15, Easing::EASE))
+                .absolute(if on { 21. } else { 3. }, 3.),
+        )
+}
+
 fn header(s: &State) -> El {
     static ICONS: std::sync::LazyLock<Vec<[Pixels; 2]>> = std::sync::LazyLock::new(|| {
         NAV.iter()
             .map(|(_, _, svg)| [icon(svg, false), icon(svg, true)])
             .collect()
     });
-    let mut nav = row().gap(6.);
+    let mut nav = row().gap(6.).role("tablist");
     let mut title = "";
     for (&(page, name, _), images) in NAV.iter().zip(ICONS.iter()) {
         let active = s.page == page;
@@ -305,10 +413,15 @@ fn header(s: &State) -> El {
             .radius(8.)
             .center()
             .label(name)
-            .role("button")
+            .help(name)
+            .role("tab")
+            .checked(active)
             .focusable(true)
             .border(1., rgb(if active { 0x4b6ea8 } else { BORDER }))
-            .on_press(move |st: &mut State| st.navigate(page))
+            .on_press(move |st: &mut State, tx: &mut Tx| {
+                tx.instant();
+                st.navigate(page);
+            })
             .child(
                 el().size(20., 20.)
                     .pixels_fit(&images[active as usize], SurfaceFit::Fit),
@@ -319,18 +432,6 @@ fn header(s: &State) -> El {
             button
         });
     }
-    let switch = el()
-        .key("toggle")
-        .size(42., 24.)
-        .radius(12.)
-        .fill(rgb(if s.enabled { ACCENT } else { 0x555555 }))
-        .child(
-            el().key("knob")
-                .size(18., 18.)
-                .radius(9.)
-                .fill(rgb(0xffffff))
-                .absolute(if s.enabled { 21. } else { 3. }, 3.),
-        );
     row()
         .w_full()
         .items_center()
@@ -352,9 +453,52 @@ fn header(s: &State) -> El {
                 } else {
                     "Routing disattivato"
                 }))
-                .child(switch),
+                .child(switch(s.enabled).key("toggle")),
         )
 }
+
+fn catalog_page(catalog: &Catalog, width: f32) -> El {
+    const GAP: f32 = 10.;
+    const MIN_WIDTH: f32 = 260.;
+    let columns = ((width + GAP) / (MIN_WIDTH + GAP)).floor().max(1.) as usize;
+    let mut grid = col().w_full().equal_columns(columns).gap(GAP);
+    for (items, on) in [(&catalog.on, true), (&catalog.off, false)] {
+        for &name in items {
+            let control = switch(on)
+                .key(name)
+                .role("switch")
+                .checked(on)
+                .label(name)
+                .help(if on { "ON" } else { "OFF" })
+                .focusable(true)
+                .on_press(move |st: &mut State, tx: &mut Tx| {
+                    // Il riordino ON/OFF può spostare la scheda su un'altra riga.
+                    tx.instant();
+                    st.toggle_item(name);
+                });
+            grid = grid.child(
+                card(row())
+                    .key(format!("card-{name}"))
+                    .items_center()
+                    .gap(GAP)
+                    .opacity(if on { 1. } else { 0.55 })
+                    .child(heading(name).grow(1.).wrap_anywhere())
+                    .child(control),
+            );
+        }
+    }
+    let paths = format!("ON: {} · OFF: {}", catalog.on_path, catalog.off_path);
+    let mut page = section(catalog.title)
+        .child(label(paths, 12., 400., MUTED).wrap().w_full().min_h(18.))
+        .child(el().h(8.))
+        .child(grid)
+        .child(el().h(4.));
+    if let Some(action) = &catalog.action {
+        page = page.child(note(action)).child(el().h(4.));
+    }
+    page.child(note("Preview: il toggle simula lo spostamento; integrazione reale = mv tra i due path (vedi commento HTML)."))
+}
+
 impl State {
     fn navigate(&mut self, page: Page) {
         self.page = page;
@@ -363,6 +507,14 @@ impl State {
     fn toggle(&mut self) {
         self.enabled = !self.enabled;
         self.open_slot = None;
+    }
+    fn toggle_item(&mut self, name: &str) {
+        match self.page {
+            Page::Skills => self.skills.toggle(name),
+            Page::Plugins => self.plugins.toggle(name),
+            Page::Agents => self.agents.toggle(name),
+            Page::Sessions | Page::Router => {}
+        }
     }
     fn select_session(&mut self, index: usize) {
         if index < self.sessions.len() {
@@ -394,9 +546,9 @@ impl State {
     }
 }
 
-fn model_menu(s: &State, slot: usize) -> El {
+fn model_menu(s: &State, slot: usize, width: f32) -> El {
     let mut menu = col()
-        .w(419.)
+        .w((width - SLOT_GAP) / 2. - 2. * CARD_X)
         .radius(6.)
         .padding(3.)
         .fill(rgb(0x1a1a1c))
@@ -405,16 +557,20 @@ fn model_menu(s: &State, slot: usize) -> El {
         .role("listbox")
         .modal(true, |s: &mut State| s.open_slot = None);
     for (i, &model) in s.models().iter().enumerate() {
+        let selected = i == s.slot_model_idx[s.tier_idx][slot];
         let option = row()
             .key(format!("model-{i}"))
+            .role("option")
+            .checked(selected)
             .w_full()
             .px(8.)
             .py(6.)
             .radius(4.)
+            .hover_fill(rgb(0x36435a))
             .focusable(true)
             .on_press(move |st: &mut State| st.choose(i))
             .child(body(model));
-        menu = menu.child(if i == s.slot_model_idx[s.tier_idx][slot] {
+        menu = menu.child(if selected {
             option.fill(rgb(SELECTED))
         } else {
             option
@@ -425,78 +581,95 @@ fn model_menu(s: &State, slot: usize) -> El {
 
 fn slot_card(s: &State, slot: usize) -> El {
     let model = s.models()[s.slot_model_idx[s.tier_idx][slot]];
+    let chevron = Shape::new().stroke([[1., 3.], [4.5, 7.], [8., 3.]], 1.25, rgb(TEXT));
     let select = row()
         .key(SLOTS[slot])
         .w_full()
         .h(32.)
         .items_center()
-        .px(8.)
+        .pl(9.)
+        .pr(5.)
         .radius(6.)
         .fill(rgb(0x1a1a1c))
         .border(1., rgb(0x555555))
         .role("combobox")
         .label(SLOTS[slot])
         .focusable(s.enabled)
+        .disabled(!s.enabled)
         .on_press(move |st: &mut State| st.open(slot))
         .child(body(model).grow(1.))
-        .child(body("▾"));
-    card()
+        .child(el().size(9., 10.).shape(chevron));
+    card(col())
         .gap(6.)
-        .child(heading(SLOTS[slot]))
-        .child(label("Modello", 12., 400., MUTED))
+        .child(heading(SLOTS[slot]).min_h(18.))
+        .child(label("Modello", 12., 400., MUTED).min_h(17.))
         .child(select)
 }
 
 fn router_page(s: &State) -> El {
-    let mut options = row().gap(16.);
-    for (i, &(_, name)) in TIERS.iter().enumerate() {
+    let mut options = row().gap(16.).role("radiogroup").label("Tier");
+    for (i, &(id, name)) in TIERS.iter().enumerate() {
         let checked = i == s.tier_idx;
         let ring = el()
-            .size(13., 13.)
-            .radius(6.5)
+            .size(14., 14.)
+            .radius(7.)
             .center()
-            .border(1., rgb(if checked { ACCENT } else { 0x888888 }));
+            .fill(rgb(if s.enabled { 0xffffff } else { 0x888888 }))
+            .border(
+                1.,
+                rgb(if checked && s.enabled {
+                    ACCENT
+                } else {
+                    0x888888
+                }),
+            );
         let radio = if checked {
-            ring.child(el().size(7., 7.).radius(3.5).fill(rgb(ACCENT)))
+            let dot = if s.enabled { ACCENT } else { MUTED };
+            ring.child(el().size(7., 7.).radius(3.5).fill(rgb(dot)))
         } else {
             ring
         };
         options = options.child(
             row()
-                .key(TIERS[i].0)
-                .gap(6.)
+                .key(id)
+                .pl(5.)
+                .gap(9.)
+                .min_h(18.)
                 .items_center()
                 .role("radio")
                 .checked(checked)
                 .focusable(s.enabled)
+                .disabled(!s.enabled)
                 .on_press(move |st: &mut State| st.select_tier(i))
                 .child(radio)
                 .child(body(name)),
         );
     }
-    let mut grid = col().w_full().gap(12.);
-    for first in (0..VISIBLE_SLOTS).step_by(2) {
-        let mut line = row().w_full().gap(12.);
-        for slot in first..first + 2 {
-            let column = col().w(0.).grow(1.);
-            line = line.child(if slot < VISIBLE_SLOTS {
-                column.child(slot_card(s, slot))
-            } else {
-                column
-            });
-        }
-        grid = grid.child(line);
+    let mut grid = col().w_full().equal_columns(2).gap(SLOT_GAP);
+    for slot in 0..VISIBLE_SLOTS {
+        grid = grid.child(slot_card(s, slot));
     }
-    col().w_full().opacity(if s.enabled{1.}else{0.45})
-        .child(heading("Tier")).child(el().h(6.)).child(options).child(el().h(10.))
-        .child(heading(format!("Modelli per slot (tier: {})",TIERS[s.tier_idx].1)))
-        .child(el().h(6.)).child(grid).child(el().h(4.))
+    col().w_full().opacity(if s.enabled { 1. } else { 0.45 })
+        .child(heading("Tier").min_h(18.))
+        .child(el().h(6.))
+        .child(options)
+        .child(el().h(10.))
+        .child(heading(format!("Modelli per slot (tier: {})", TIERS[s.tier_idx].1)).min_h(18.))
+        .child(el().h(6.))
+        .child(grid)
+        .child(el().h(4.))
         .child(note(r#"Preview HTML. Liste modelli reali da ~/.config/opencode/routing. "final-review" removibile in Fase 2. App rune aggiornata solo su tua richiesta."#))
 }
-fn view(s: &State, _: &mut Cx<State>) -> El {
+
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    cx.press_cursor(Cursor::Pointer);
+    let width = cx.window_width() - 2. * INSET;
     let page = match s.page {
         Page::Sessions => sessions_page(s),
         Page::Router => router_page(s),
+        Page::Skills => catalog_page(&s.skills, width),
+        Page::Plugins => catalog_page(&s.plugins, width),
+        Page::Agents => catalog_page(&s.agents, width),
     };
     let viewport = col()
         .key(format!("{:?}", s.page))
@@ -507,18 +680,17 @@ fn view(s: &State, _: &mut Cx<State>) -> El {
             stick_bottom: false,
         })
         .child(page);
-    // Rune disegna il bordo dentro il padding.
     let root = col()
         .w_full()
         .h_full()
-        .padding(20. + 1.)
+        .padding(INSET)
         .gap(14.)
         .fill(rgb(BG))
         .border(1., rgb(0x333333))
         .child(header(s))
         .child(viewport);
     if let Some(slot) = s.open_slot {
-        root.child(model_menu(s, slot))
+        root.child(model_menu(s, slot, width))
     } else {
         root
     }
@@ -531,6 +703,9 @@ fn main() {
             ("sessions", |s| s.navigate(Page::Sessions)),
             ("working", |s| s.navigate(Page::Sessions)),
             ("router", |s| s.navigate(Page::Router)),
+            ("skills", |s| s.navigate(Page::Skills)),
+            ("plugins", |s| s.navigate(Page::Plugins)),
+            ("agents", |s| s.navigate(Page::Agents)),
             ("off", |s| {
                 s.navigate(Page::Router);
                 s.toggle();

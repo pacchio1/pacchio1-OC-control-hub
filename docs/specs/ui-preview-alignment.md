@@ -3,11 +3,11 @@
 La spec precedente (HTML verso Rune) è obsoleta. Il riferimento è ora il mock
 invariato. Si interviene solo su src/main.rs, questa spec e verify.sh.
 
-## Divergenze da confermare
+## Riferimento visivo
 
-Il mock mostra quattro slot, anche se DATA definisce review-final. Mostra inoltre
-Skill, Plugin e Agents con schede, percorsi, toggle simulati e note. I criteri
-richiedono cinque slot e tre pagine vuote con titoli skill, estensioni e agents.
+Questa versione segue le pagine visibili in `ui-preview.html`. Il Router mostra
+coding, coding-fast, review e search. Come nel mock, review-final resta nei
+dati per ciascun tier. Skill, Plugin e Agents mostrano gli elenchi di esempio.
 Le note di Sessioni e Router restano visibili.
 
 ## Finestra e navigazione
@@ -17,7 +17,8 @@ Le note di Sessioni e Router restano visibili.
   Il corpo scorre se supera lo spazio disponibile. Header fisso.
 - Sfondo #1c1c1e, testo #f2f2f2, secondario #b8b8b8, accento #3b82f6,
   pannelli #252528, bordi #3a3a3d. Sans integrato Inter, interlinea 1,2.
-- Apertura su INFO sessioni. Pulsanti 36 × 36, raggio 8, gap 6,
+- Apertura su INFO sessioni. Seguono OC Router, Skill, Plugin e Agents.
+  Pulsanti 36 × 36, raggio 8, gap 6,
   SVG da ICONS centrati a 20 × 20 con currentColor sostituito prima della
   rasterizzazione. Pulsante attivo #2a2f3a con bordo #4b6ea8 e icona chiara,
   altri trasparenti con icona secondaria. Titolo 20/600 dopo 14 px.
@@ -45,12 +46,37 @@ Scelte iniziali da DATA, conservate in memoria per tier e slot. Disattivando
 il routing il corpo passa a opacità 0,45 e blocca radio e selettori.
 Resta la nota originale 12 px #888, senza messaggi aggiuntivi.
 
+## Skill, Plugin e Agents
+
+La sezione mostra il titolo, i percorsi ON e OFF e una griglia di schede con
+larghezza minima 260 px e gap 10 px. A 940 px ci sono tre colonne. I nomi
+sono a sinistra e gli interruttori 42 × 24 a destra. All'avvio sono attivi
+sei elementi in Skills, due in Plugin e sette in Agents.
+
+Il clic sposta la voce in fondo al gruppo di destinazione. Le voci spente
+seguono quelle attive e hanno opacità 0,55. La riga Azione mostra il comando
+simulato. Nessun comando viene eseguito e nessun file viene spostato. Gli
+elenchi e l'ultima azione di ogni pagina restano in memoria durante la
+navigazione e funzionano anche con il routing disattivato.
+
 ## Verifica
 
 Eseguire `./verify.sh` dalla copia locale con cache Cargo e librerie di sistema
 già presenti. Controlla SHA-256 del mock, dei test Rust e dei controlli Python,
 esegue test e build release e debug con lockfile e modalità offline. Il binario
 debug espone gli strumenti headless di Rune. La verifica genera PNG e alberi
-JSON temporanei, riproduce clic e confronta dati e geometria. Usa Bash,
+JSON temporanei, riproduce clic e confronta dati e geometria. Per ognuno dei
+tre elenchi verifica anche lo spegnimento, il cambio di pagina e la
+riattivazione con routing spento. Usa Bash,
 sha256sum, sed e Python 3 standard, senza installazioni. Ogni modifica ai test
 congelati richiede revisione esplicita, senza ridurre la copertura.
+
+Le scene Rune sono `sessions`, `working`, `router`, `off`, `skills`, `plugins`
+e `agents`. Per acquisire una pagina usare ad esempio
+`cargo run --locked --offline -- --scene skills --scale 1 --snap target/skills.png`.
+
+Per l'AppImage Linux x86_64 si può preparare una copia temporanea di
+`AppDir`, sostituire `usr/bin/routing-ui` nella copia con la build release e
+generare `routing-ui.png` a 256 × 256 dal file SVG con `rsvg-convert`.
+`appimagetool` crea il collegamento `.DirIcon` e il pacchetto. Per verificare
+la release, avviare l'AppImage e acquisire la sua finestra nativa.
