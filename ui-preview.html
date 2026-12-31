@@ -58,7 +58,7 @@
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-ad-2"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M11.933 5h-6.933v16h13v-8"/><path d="M14 17h-5"/><path d="M9 13h5v-4h-5v4"/><path d="M15 5v-2"/><path d="M18 6l2 -2"/><path d="M19 9h2"/></svg>
           </button>
           <!-- <img src="./ad-2.png" alt="ad-2"> <img src="./ad-2.svg" alt="ad-2"> -->
-          <button id="tab-puzzle" title="estensioni">
+          <button id="tab-puzzle" title="Exstension">
             <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-puzzle"><path stroke="none" d="M0 0h24v24H0z" fill="none"/><path d="M4 7h3a1 1 0 0 0 1 -1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0 -1 1v3a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-1a2 2 0 0 0 -4 0v1a1 1 0 0 1 -1 1h-3a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1h1a2 2 0 0 0 0 -4h-1a1 1 0 0 1 -1 -1v-3a1 1 0 0 1 1 -1"/></svg>
           </button>
           <!-- <img src="./puzzle.png" alt="puzzle"> <img src="./puzzle.svg" alt="puzzle"> -->
@@ -203,7 +203,7 @@
       document.getElementById('tab-ad').classList.toggle('active', p === 'ad');
       document.getElementById('tab-puzzle').classList.toggle('active', p === 'puzzle');
       document.getElementById('tab-bot').classList.toggle('active', p === 'bot');
-      const titles = { router: 'OC Router', sessions: 'INFO sessioni', ad: 'skill', puzzle: 'estensioni', bot: 'agents' };
+      const titles = { router: 'OC Router', sessions: 'INFO sessioni', ad: 'Skill', puzzle: 'Exstension', bot: 'Agents' };
       document.getElementById('page-title').textContent = titles[p] || 'INFO sessioni';
       if (isSessions) renderSessions();
     }
