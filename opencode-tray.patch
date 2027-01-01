@@ -1,0 +1,43 @@
+--- opencode-tray.js
++++ opencode-tray.js
+@@ -860,7 +860,32 @@
+   return "working"
+ }
+ 
++// OC Router: publish the same effective states as the tray, including children
++// without a known cwd. No prompts, tool inputs or outputs are written.
++let routerTimer
++function publishRouter() {
++  if (routerTimer) return
++  routerTimer = setTimeout(async () => {
++    routerTimer = null
++    try {
++      const fs = await import("node:fs")
++      const dir = configDir()
++      if (!dir) return
++      const rows = Array.from(sessions, ([id, e]) => ({
++        id, state: effectiveState(e), activity: e.activity, reason: e.reason,
++        model: e.lastModel?.modelID && [e.lastModel.providerID, e.lastModel.modelID].filter(Boolean).join("/")
++      }))
++      const file = dir + "/router-live-" + INSTANCE + ".json"
++      const tmp = file + "." + Date.now() + ".tmp"
++      fs.writeFileSync(tmp, JSON.stringify({ ts: Date.now(), rows }), { flag: "wx", mode: 0o600 })
++      fs.renameSync(tmp, file)
++    } catch (e) { await diagErr("OC Router", e) }
++  }, 100)
++  routerTimer.unref?.()
++}
++
+ function recompute() {
++  publishRouter()
+   let state = "idle"
+   let reason = ""
+   for (const entry of sessions.values()) {
+@@ -1367,6 +1392,7 @@
+     } catch (e) {
+       diagErr("salvataggio stato", e)
+     }
++    publishRouter()
+     post(sent)
+   }, HEARTBEAT_MS)
+   if (heartbeat && typeof heartbeat.unref === "function") heartbeat.unref()

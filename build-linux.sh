@@ -14,7 +14,10 @@ appimage_offset="$(appimagetool --appimage-offset)"
 runtime_file="target/appimage-runtime-x86_64"
 head -c "$appimage_offset" "$(command -v appimagetool)" > "$runtime_file"
 chmod 755 "$runtime_file"
+stage=$(mktemp -d ./.routing-build.XXXXXXXX)
+trap 'rm -f "$stage/Routing-UI-x86_64.AppImage"; rmdir "$stage"' EXIT
 ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 appimagetool \
   --no-appstream --runtime-file "$runtime_file" \
-  AppDir Routing-UI-x86_64.AppImage
+  AppDir "$stage/Routing-UI-x86_64.AppImage"
+mv -f "$stage/Routing-UI-x86_64.AppImage" Routing-UI-x86_64.AppImage
 echo "AppImage: Routing-UI-x86_64.AppImage"

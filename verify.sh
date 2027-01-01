@@ -3,12 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 echo '432a98f6f315cb2ca126dacfd93c6b0aecdf71100c76cab9d3c22c121de1518d  ui-preview.html' | sha256sum -c -
 sed -n '/^#\[cfg(test)\]/,$p' src/main.rs | sha256sum -c <(echo '69335b3c67f6b8d4366a05abd7d4df43bd60bdd8a614d9d1625476c79ad3ed4c  -')
-sed -n '/^# Controlli Rune/,$p' "$0" | sha256sum -c <(echo 'cde65e72170dcfc408a205649a3ca4123d5b687ff8589f90a53425e67344a229  -')
+sed -n '/^# Controlli Rune/,$p' "$0" | sha256sum -c <(echo '1aa3d98c14ad0fe436444835837414c1915c84c06d9a9cc832f3a70c8a17cc16  -')
 cargo test --locked --offline
 cargo build --release --locked --offline
 cargo build --locked --offline
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+export OC_ROUTER_SNAPSHOT=1
 
 # I tre elenchi del mock hanno lo stesso layout e stati indipendenti dal routing.
 python3 -I - "$tmp" "${CARGO_TARGET_DIR:-target}/debug/routing-ui" <<'PY'
@@ -21,7 +22,7 @@ from pathlib import Path
 
 tmp = Path(sys.argv[1])
 html = Path("ui-preview.html").read_text()
-titles = ["INFO sessioni", "OC Router", "Skill", "Plugin", "Agents"]
+titles = ["INFO sessioni", "OC Router", "Skill", "Plugin", "Agents", "Statistiche"]
 card_width = (940 - 2 * 21 - 2 * 10) / 3
 
 def data(name):
@@ -72,6 +73,29 @@ for i, page in enumerate(("Skills", "Plugins", "Agents"), 2):
     print("OK", page, "ON → OFF → ON")
 PY
 
+python3 -I - "$tmp" "${CARGO_TARGET_DIR:-target}/debug/routing-ui" <<'PY'
+import json, subprocess, sys
+from pathlib import Path
+
+tmp = Path(sys.argv[1])
+for keys, expected in [
+    ([], ["14.660", "1.664", "19.350", "opencode/hy4-flash-free"]),
+    (["group-3"], ["Subagente", "explore", "2.010"]),
+    (["period-0", "group-1", "scope"], ["Sessione e subagenti", "12.650", "18.500"]),
+    (["group-4"], ["2027-01-01", "2026-12-30", "2.134", "56,9%", "$ 0,0020"]),
+    (["group-5","pair-0-baseline","pair-1-oc-router"], ["+22,3%", "+4.676 token · sessioni intere"]),
+]:
+    script = tmp / "stats-input.json"
+    tree = tmp / "stats-tree.json"
+    script.write_text(json.dumps([{"t": i * .4, "type": "click", "key": key}
+                                  for i,key in enumerate(["tab-Stats"] + keys,1)]))
+    subprocess.run([sys.argv[2], "--tree", tree, "--script", script, "--at", "2", "--settle"],
+                   check=True, stderr=subprocess.PIPE)
+    texts = {e.get("text") for e in json.loads(tree.read_text())["elements"]}
+    assert set(expected) <= texts, (keys, set(expected) - texts)
+print("OK Statistiche")
+PY
+
 # Controlli Rune su viewport, albero e clic reali. Solo libreria standard.
 python3 -I - "$tmp" "${CARGO_TARGET_DIR:-target}/debug/routing-ui" <<'PY'
 import json
@@ -97,8 +121,7 @@ def render(*clicks, height=460):
     cmd = [sys.argv[2], "--scale", "1", "--snap", png, "--tree", tree, "--settle"]
     if clicks:
         cmd.extend(["--script", script, "--at", str(len(events)*0.5 + 1)])
-    if height != 460:
-        cmd.extend(["--size", f"940x{height}"])
+    cmd.extend(["--size", f"940x{height}"])
     result = subprocess.run(cmd, stderr=subprocess.PIPE, text=True,
                             env={**os.environ, "OC_ROUTER_SNAPSHOT": "1"})
     assert result.returncode == 0, result.stderr
@@ -138,19 +161,19 @@ def header(nodes, active, on=True):
 
 sessions = render()
 header(sessions, 0)
-for title, x in zip(["Stato", "Progetto", "Path (sessione)", "Cosa sta facendo", "Ultimo segnale"],
-                    [31, 131, 275, 615, 805]):
-    assert typography(sessions, title, 12, 600, "#b8b8b8")[0] == x
-typography(sessions, "attiva", 11, 400, "#9be3a6")
-typography(sessions, "non attiva", 11, 400, "#cfcfcf")
+typography(sessions, "Progetti · 4", 13, 600)
+typography(sessions, "In corso", 11, 500, "#9be3a6")
+assert any(e.get("text") == "Aggiornamento delle statistiche" and e["textStyle"]["weight"] == 600 for e in sessions)
+assert key(sessions,"projects")["rect"][0] < key(sessions,"demo-0")["rect"][0]
 typography(sessions, "coding", 13, 600, "#8ec5ff")
-typography(sessions, "Modello attivo:", 16)
-typography(sessions, "Cosa sta facendo:", 16)
-typography(sessions, notes[1], 12, 400, "#888888")
+for action, title in [("summary","Riassunto"),("review","Avvia review")]:
+    assert key(sessions,action)["role"] == "button"
+    typography(sessions,title,13,600)
+assert key(sessions,"review")["rect"][0] > key(sessions,"summary")["rect"][0]
 assert key(sessions, "oc-router")["fill"] == "#2a2f3aff"
 selected = render("opencode_tray")
 assert key(selected, "opencode_tray")["fill"] == "#2a2f3aff"
-typography(selected, "opencode/hy4-flash-free", 16, 700)
+typography(selected, "opencode/hy4-flash-free", 12, 500, "#b8b8b8")
 
 router = render("tab-Router", height=540)
 header(router, 1)

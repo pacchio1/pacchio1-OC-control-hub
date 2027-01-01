@@ -3,6 +3,8 @@
 
 #![forbid(unsafe_code)]
 
+mod live;
+mod stats;
 use rune::{AppSpec, Cx, El, col, el, row, text};
 use rune::{
     Color, Cursor, Curve, Easing, Pixels, ScrollSpec, Shape, SurfaceFit, SvgRasterOptions,
@@ -56,6 +58,11 @@ const NAV: &[(Page, &str, &str)] = &[
     (Page::Skills, "Skill", include_str!("../ICONS/ad-2.svg")),
     (Page::Plugins, "Plugin", include_str!("../ICONS/puzzle.svg")),
     (Page::Agents, "Agents", include_str!("../ICONS/bot-id.svg")),
+    (
+        Page::Stats,
+        "Statistiche",
+        include_str!("../ICONS/chart-bar-ascending.svg"),
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,59 +72,140 @@ enum Page {
     Skills,
     Plugins,
     Agents,
+    Stats,
 }
 
 #[derive(Clone, Debug)]
 struct Catalog {
     title: &'static str,
-    on_path: &'static str,
-    off_path: &'static str,
-    on: Vec<&'static str>,
-    off: Vec<&'static str>,
+    on_path: String,
+    off_path: String,
+    on: Vec<String>,
+    off: Vec<String>,
     action: Option<String>,
 }
-
 impl Catalog {
-    fn new(
-        title: &'static str,
-        on_path: &'static str,
-        off_path: &'static str,
-        on: Vec<&'static str>,
-    ) -> Self {
+    fn new(title: &'static str, on_path: &str, off_path: &str, on: Vec<&str>) -> Self {
         Self {
             title,
-            on_path,
-            off_path,
-            on,
+            on_path: on_path.into(),
+            off_path: off_path.into(),
+            on: on.into_iter().map(String::from).collect(),
             off: vec![],
             action: None,
         }
     }
-
-    fn toggle(&mut self, name: &str) {
-        let (from, to, src, dst) = if self.on.contains(&name) {
-            (&mut self.on, &mut self.off, self.on_path, self.off_path)
-        } else {
-            (&mut self.off, &mut self.on, self.off_path, self.on_path)
+    fn connect(&mut self, root: &Path, folder: &str, backup: &str) {
+        let dir = root.join(folder);
+        let parent = dir
+            .canonicalize()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_owned))
+            .unwrap_or_else(|| root.into());
+        self.on_path = dir.display().to_string();
+        self.off_path = parent.join(backup).display().to_string();
+        self.refresh();
+    }
+    fn refresh(&mut self) {
+        let scan = |path: &str| -> std::io::Result<Vec<String>> {
+            let mut list = Vec::new();
+            for entry in std::fs::read_dir(path)? {
+                let path = entry?.path();
+                let ext = path.extension().and_then(|v| v.to_str()).unwrap_or("");
+                if match self.title {
+                    "Skills" => path.is_dir() && path.join("SKILL.md").is_file(),
+                    "Plugin" => {
+                        path.is_file() && matches!(ext, "js" | "ts" | "mjs" | "cjs" | "mts" | "cts")
+                    }
+                    _ => path.is_file() && ext == "md",
+                } && let Some(name) = path.file_name().and_then(|v| v.to_str())
+                {
+                    list.push(name.into());
+                }
+            }
+            list.sort();
+            Ok(list)
         };
-        if let Some(index) = from.iter().position(|&item| item == name) {
+        for (dir, items) in [
+            (&self.on_path, &mut self.on),
+            (&self.off_path, &mut self.off),
+        ] {
+            items.clear();
+            match scan(dir) {
+                Ok(list) => *items = list,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => self.action = Some(format!("{dir} · {e}")),
+            }
+        }
+    }
+    fn toggle(&mut self, name: &str) {
+        let (from, to, src, dst) = if self.on.iter().any(|v| v == name) {
+            (&mut self.on, &mut self.off, &self.on_path, &self.off_path)
+        } else {
+            (&mut self.off, &mut self.on, &self.off_path, &self.on_path)
+        };
+        let Some(index) = from.iter().position(|v| v == name) else {
+            return;
+        };
+        if cfg!(test) || snapshot_mode() {
             to.push(from.remove(index));
             self.action = Some(format!(r#"Azione: mv "{src}/{name}" "{dst}/{name}""#));
+            return;
         }
+        let source = Path::new(src).join(name);
+        let dest = Path::new(dst).join(name);
+        let moved = (|| -> std::io::Result<()> {
+            std::fs::create_dir_all(dst)?;
+            let result = std::process::Command::new("mv")
+                .args(["-T", "--no-clobber", "--"])
+                .arg(&source)
+                .arg(&dest)
+                .output()?;
+            if !result.status.success() {
+                return Err(std::io::Error::other(
+                    String::from_utf8_lossy(&result.stderr).to_string(),
+                ));
+            }
+            if source.symlink_metadata().is_ok() {
+                return Err(std::io::Error::other("Destinazione già esistente"));
+            }
+            Ok(())
+        })();
+        let status = if dst == &self.on_path {
+            "attivato"
+        } else {
+            "disattivato"
+        };
+        self.action = Some(match moved {
+            Ok(()) => format!(
+                "{name} · {status} · {}",
+                live::reload()
+                    .err()
+                    .unwrap_or_else(|| "OpenCode ricaricato".into())
+            ),
+            Err(e) => format!("{name} · {e}"),
+        });
+        self.refresh();
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Default)]
 struct SessionRow {
+    signal: bool,
+    edited: bool,
     live: bool,
-    project: &'static str,
-    path: &'static str,
-    model: &'static str,
-    detail: &'static str,
-    seen: &'static str,
+    id: String,
+    title: String,
+    status: String,
+    action: String,
+    subs: String,
+    project: String,
+    path: String,
+    model: String,
+    detail: String,
+    seen: String,
 }
 
-#[derive(Clone, Debug)]
 struct State {
     enabled: bool,
     page: Page,
@@ -128,7 +216,8 @@ struct State {
     open_slot: Option<usize>,
     slot_model_idx: [[usize; SLOTS.len()]; TIERS.len()],
     selected_session: usize,
-    // shortcut: sessioni del mock, sostituire quando sarà disponibile il listener.
+    live: live::Live,
+    stats: stats::Stats,
     sessions: Vec<SessionRow>,
     skills: Catalog,
     plugins: Catalog,
@@ -169,7 +258,9 @@ impl Default for State {
                 [[0; SLOTS.len()]; TIERS.len()]
             },
             selected_session: 0,
-            // shortcut: elenchi e spostamenti simulati come nella preview, collegarli al gestore di OpenCode quando disponibile.
+            live: live::Live::default(),
+            stats: stats::Stats::default(),
+            // Dati di esempio usati soltanto negli snapshot e nei test.
             skills: Catalog::new(
                 "Skills",
                 "/home/mark/git/DotFiles/.config/opencode/skills",
@@ -206,39 +297,52 @@ impl Default for State {
             sessions: vec![
                 SessionRow {
                     live: true,
-                    project: "oc-router",
-                    path: "/home/mark/git/oc-router",
-                    model: "opencode/mimo-v2.6-flash-free",
-                    detail: "coding",
-                    seen: "ora",
+                    title: "Aggiornamento delle statistiche".into(),
+                    action: "edit · src/stats.rs".into(),
+                    signal: true,
+                    project: "oc-router".into(),
+                    path: "/home/mark/git/oc-router".into(),
+                    model: "opencode/mimo-v2.6-flash-free".into(),
+                    detail: "coding".into(),
+                    seen: "ora".into(),
+                    ..Default::default()
                 },
                 SessionRow {
                     live: true,
-                    project: "opencode_tray",
-                    path: "/home/mark/git/opencode_tray",
-                    model: "opencode/hy4-flash-free",
-                    detail: "subagenti",
-                    seen: "12s fa",
+                    title: "Controllo dei segnali del plugin".into(),
+                    project: "opencode_tray".into(),
+                    path: "/home/mark/git/opencode_tray".into(),
+                    model: "opencode/hy4-flash-free".into(),
+                    detail: "subagenti".into(),
+                    seen: "12s fa".into(),
+                    ..Default::default()
                 },
                 SessionRow {
                     live: false,
-                    project: "clone-batle/hello",
-                    path: "/home/mark/git/clone-batle/hello",
-                    model: "opencode/deepseek-v4.1-flash-free",
-                    detail: "review",
-                    seen: "2h fa",
+                    project: "clone-batle/hello".into(),
+                    path: "/home/mark/git/clone-batle/hello".into(),
+                    model: "opencode/deepseek-v4.1-flash-free".into(),
+                    detail: "review".into(),
+                    seen: "2h fa".into(),
+                    ..Default::default()
                 },
                 SessionRow {
                     live: false,
-                    project: "rune",
-                    path: "/home/mark/git/rune",
-                    model: "opencode/muse-ember-1.1-free",
-                    detail: "misti",
-                    seen: "ieri",
+                    project: "rune".into(),
+                    path: "/home/mark/git/rune".into(),
+                    model: "opencode/muse-ember-1.1-free".into(),
+                    detail: "misti".into(),
+                    seen: "ieri".into(),
+                    ..Default::default()
                 },
             ],
         };
         if !cfg!(test) && !snapshot_mode() {
+            state.sessions.clear();
+            let root = state.routing_dir.parent().unwrap();
+            state.skills.connect(root, "skills", "backup-skill/off");
+            state.plugins.connect(root, "plugins", "plugins-off");
+            state.agents.connect(root, "agents", "agents-off");
             state.load_routing();
         }
         state
@@ -405,90 +509,302 @@ fn chip(kind: &str) -> El {
         .child(label(kind, 13., 600., fg))
 }
 
-fn pill(live: bool) -> El {
-    let (name, bg, fg) = if live {
-        ("attiva", 0x1f4d2a, 0x9be3a6)
-    } else {
-        ("non attiva", BORDER, 0xcfcfcf)
+fn status_badge(sess: &SessionRow) -> El {
+    let (name, bg, fg) = match sess.status.as_str() {
+        "in attesa" => ("In attesa", 0x443620, 0xffd28a),
+        "quota esaurita" => ("Quota", 0x4b222b, 0xff99a1),
+        "esecuzione" => ("Esecuzione", 0x362653, 0xc3a6ff),
+        "errore" => ("Errore", 0x4b222b, 0xff99a1),
+        _ if sess.live => ("In corso", 0x1f4d2a, 0x9be3a6),
+        _ => ("Inattiva", BORDER, 0xcfcfcf),
     };
     row()
         .px(8.)
-        .py(2.)
+        .py(3.)
         .radius(999.)
         .fill(rgb(bg))
-        .child(label(name, 11., 400., fg))
+        .child(label(name, 11., 500., fg))
 }
 
-fn table_row(cells: [El; 5]) -> El {
-    let mut line = row().w_full().items_center().py(8.);
-    // Larghezze CSS del contenuto più 10 px per lato.
-    for (i, (cell, width)) in cells
-        .into_iter()
-        .zip([100., 144., 340., 190., 124.])
-        .enumerate()
-    {
-        let column = row().w(width).px(10.).child(cell);
-        line = line.child(if i == 1 { column.grow(1.) } else { column });
-    }
-    col()
+fn short(value: &str) -> El {
+    body(value)
         .w_full()
-        .child(line)
-        .child(el().w_full().h(1.).fill(rgb(BORDER)))
+        .wrap_anywhere()
+        .max_lines(1)
+        .ellipsis("…")
+        .help(value.to_owned())
 }
-
 fn sessions_page(s: &State) -> El {
-    let titles = [
-        "Stato",
-        "Progetto",
-        "Path (sessione)",
-        "Cosa sta facendo",
-        "Ultimo segnale",
-    ];
-    let mut list = section("Sessioni OpenCode (attive e non)")
-        .child(table_row(titles.map(|t| label(t, 12., 600., MUTED))));
-    for (i, sess) in s.sessions.iter().enumerate() {
-        let line = table_row([
-            pill(sess.live),
-            body(sess.project),
-            body(sess.path),
-            chip(sess.detail),
-            body(sess.seen),
-        ])
-        .key(sess.project)
-        .focusable(true)
-        .checked(i == s.selected_session)
-        .on_press(move |st: &mut State| st.select_session(i));
-        list = list.child(if i == s.selected_session {
-            line.fill(rgb(SELECTED))
-        } else {
-            line
-        });
-    }
     let Some(sess) = s.sessions.get(s.selected_session) else {
-        return list.child(body("Nessuna sessione selezionata."));
+        return section("Sessioni").child(note(
+            s.live
+                .error
+                .as_deref()
+                .unwrap_or("Nessuna sessione disponibile."),
+        ));
     };
-    let detail = card(col())
-        .child(heading(format!(
-            "Dettaglio sessione: {} ({})",
-            sess.project, sess.path
-        )))
-        .child(el().h(10.))
-        .child(
+    let mut projects = Vec::<(usize, usize, usize)>::new();
+    let mut positions = std::collections::HashMap::new();
+    for (i, item) in s.sessions.iter().enumerate() {
+        let idx = *positions.entry(&item.path).or_insert_with(|| {
+            projects.push((i, 0, 0));
+            projects.len() - 1
+        });
+        projects[idx].1 += 1;
+        projects[idx].2 += usize::from(item.live);
+    }
+    let mut left = col()
+        .w_full()
+        .gap(4.)
+        .h(220.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .key("projects");
+    let mut right = col()
+        .w_full()
+        .h(220.)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .key(format!("sessions-{}", sess.path));
+    let mut group_count = 0;
+    for &(i, count, active) in &projects {
+        let item = &s.sessions[i];
+        let selected = item.path == sess.path;
+        if selected {
+            group_count = count
+        }
+        let badge = if active == 1 {
+            "1 attiva".into()
+        } else if active > 0 {
+            format!("{active} attive")
+        } else {
+            count.to_string()
+        };
+        left = left.child(
             row()
-                .gap(4.)
-                .child(label("Modello attivo:", 16., 400., TEXT))
-                .child(label(sess.model, 16., 700., TEXT)),
-        )
-        .child(el().h(8.))
-        .child(
-            row()
+                .w_full()
+                .h(38.)
                 .items_center()
-                .gap(10.)
-                .child(label("Cosa sta facendo:", 16., 400., TEXT))
-                .child(chip(sess.detail)),
+                .gap(6.)
+                .px(8.)
+                .radius(6.)
+                .key(if item.id.is_empty() {
+                    item.project.clone()
+                } else {
+                    format!("project-{}", item.path)
+                })
+                .checked(selected)
+                .focusable(true)
+                .help(item.path.clone())
+                .fill(rgb(if selected { SELECTED } else { PANEL }))
+                .hover_fill(rgb(0x36435a))
+                .on_press(move |st: &mut State| st.select_session(i))
+                .child(el().size(7., 7.).radius(4.).fill(rgb(if active > 0 {
+                    0x7ee0b0
+                } else {
+                    0x68686e
+                })))
+                .child(col().w(0.).grow(1.).child(short(&item.project)))
+                .child(label(
+                    badge,
+                    11.,
+                    500.,
+                    if active > 0 { 0x9be3a6 } else { MUTED },
+                )),
         );
-    list.child(el().h(12.)).child(detail).child(el().h(4.))
-        .child(note("Preview: dati mock basati sul modello sessioni di opencode_tray (sessione live = heartbeat recente; altrimenti inattiva). Clicca una sessione per il dettaglio. Fonte logica: /home/mark/git/opencode_tray (core.js/README)."))
+    }
+    for (i, item) in s
+        .sessions
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.path == sess.path)
+    {
+        let selected = i == s.selected_session;
+        let title = if item.title.is_empty() {
+            &item.project
+        } else {
+            &item.title
+        };
+        let key = if item.id.is_empty() {
+            format!("demo-{i}")
+        } else {
+            item.id.clone()
+        };
+        let mut line = row()
+            .w_full()
+            .h(43.)
+            .items_center()
+            .gap(8.)
+            .px(9.)
+            .radius(6.)
+            .key(key)
+            .checked(selected)
+            .focusable(true)
+            .hover_fill(rgb(0x36435a))
+            .on_press(move |st: &mut State| st.select_session(i))
+            .child(status_badge(item))
+            .child(col().w(0.).grow(1.).child(short(title)));
+        if item.live {
+            line = line.child(chip(&item.detail))
+        }
+        right = right.child(
+            line.child(label(&item.seen, 11., 400., MUTED))
+                .fill(rgb(if selected { SELECTED } else { BG })),
+        );
+    }
+    let mut list = col().w_full().gap(10.);
+    if let Some(err) = &s.live.error {
+        list = list.child(note(err))
+    }
+    list = list.child(
+        row()
+            .w_full()
+            .gap(14.)
+            .child(
+                col()
+                    .w(224.)
+                    .gap(9.)
+                    .child(heading(format!("Progetti · {}", projects.len())))
+                    .child(left),
+            )
+            .child(
+                col()
+                    .w(0.)
+                    .grow(1.)
+                    .gap(9.)
+                    .child(
+                        heading(format!("Sessioni · {group_count}    {}", sess.path))
+                            .w_full()
+                            .wrap_anywhere()
+                            .max_lines(1)
+                            .ellipsis("…"),
+                    )
+                    .child(right),
+            ),
+    );
+    let mut top = col()
+        .w_full()
+        .gap(5.)
+        .child(
+            heading(if sess.title.is_empty() {
+                sess.project.clone()
+            } else {
+                sess.title.clone()
+            })
+            .w_full()
+            .ellipsis("…"),
+        )
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.)
+                .child(chip(&sess.detail))
+                .child(heading(if sess.status.is_empty() {
+                    if sess.live { "in corso" } else { "inattiva" }
+                } else {
+                    &sess.status
+                }))
+                .child(
+                    body(&sess.action)
+                        .grow(1.)
+                        .wrap_anywhere()
+                        .max_lines(1)
+                        .ellipsis("…"),
+                )
+                .child(label(
+                    if sess.signal { "Plugin" } else { "Database" },
+                    11.,
+                    500.,
+                    MUTED,
+                ))
+                .child(label(&sess.model, 12., 500., MUTED)),
+        );
+    if !sess.subs.is_empty() {
+        top = top.child(
+            label(format!("Subagenti · {}", sess.subs), 12., 400., MUTED)
+                .w_full()
+                .wrap(),
+        )
+    }
+    let suggest = sess.edited
+        && !sess.live
+        && !s
+            .live
+            .reports
+            .get(&sess.id)
+            .is_some_and(|report| report.starts_with("Review"));
+    if suggest {
+        top = top.child(label(
+            "Modifiche rilevate nell’ultimo turno. Review consigliata prima del commit.",
+            12.,
+            500.,
+            0x9be3a6,
+        ))
+    }
+    let mut buttons = row().gap(10.).items_center();
+    for (name, key, review) in [
+        ("Riassunto", "summary", false),
+        ("Avvia review", "review", true),
+    ] {
+        buttons = buttons.child(
+            row()
+                .key(key)
+                .role("button")
+                .label(name)
+                .focusable(true)
+                .disabled(s.live.pending.is_some() || (review && sess.live))
+                .opacity(if review && sess.live { 0.45 } else { 1. })
+                .help(if review && sess.live {
+                    "Attendi che la sessione e i subagenti abbiano finito"
+                } else {
+                    name
+                })
+                .px(16.)
+                .h(32.)
+                .items_center()
+                .radius(6.)
+                .fill(rgb(if review == suggest {
+                    0x2764bd
+                } else {
+                    0x374051
+                }))
+                .hover_fill(rgb(0x3c76c8))
+                .on_press(move |st: &mut State| live::report(st, review))
+                .child(heading(name)),
+        );
+    }
+    if !s.live.review_model.is_empty() {
+        let model = &s.live.review_model;
+        buttons = buttons.child(
+            label(
+                if sess.live {
+                    "Review disponibile a fine lavoro".to_owned()
+                } else {
+                    format!("Review · {model}")
+                },
+                12.,
+                400.,
+                MUTED,
+            )
+            .grow(1.)
+            .ellipsis("…"),
+        );
+    }
+    let panel = card(col())
+        .gap(8.)
+        .child(top)
+        .child(el().w_full().h(1.).fill(rgb(BORDER)))
+        .child(buttons);
+    list = list.child(panel);
+    if let Some(text) = s.live.reports.get(&sess.id) {
+        list = list
+            .child(el().h(8.))
+            .child(card(col()).child(body(text).w_full().wrap_anywhere()));
+    }
+    list
 }
 
 fn icon(svg: &str, active: bool) -> Pixels {
@@ -581,18 +897,19 @@ fn catalog_page(catalog: &Catalog, width: f32) -> El {
     let columns = ((width + GAP) / (MIN_WIDTH + GAP)).floor().max(1.) as usize;
     let mut grid = col().w_full().equal_columns(columns).gap(GAP);
     for (items, on) in [(&catalog.on, true), (&catalog.off, false)] {
-        for &name in items {
+        for name in items {
+            let target = name.clone();
             let control = switch(on)
-                .key(name)
+                .key(name.clone())
                 .role("switch")
                 .checked(on)
-                .label(name)
+                .label(name.clone())
                 .help(if on { "ON" } else { "OFF" })
                 .focusable(true)
                 .on_press(move |st: &mut State, tx: &mut Tx| {
                     // Il riordino ON/OFF può spostare la scheda su un'altra riga.
                     tx.instant();
-                    st.toggle_item(name);
+                    st.toggle_item(&target);
                 });
             grid = grid.child(
                 card(row())
@@ -614,11 +931,25 @@ fn catalog_page(catalog: &Catalog, width: f32) -> El {
     if let Some(action) = &catalog.action {
         page = page.child(note(action)).child(el().h(4.));
     }
-    page.child(note("Preview: il toggle simula lo spostamento; integrazione reale = mv tra i due path (vedi commento HTML)."))
+    if catalog.on.is_empty() && catalog.off.is_empty() {
+        page = page.child(note("Nessun elemento trovato."))
+    }
+    page
 }
 
 impl State {
     fn navigate(&mut self, page: Page) {
+        if !cfg!(test) && !snapshot_mode() {
+            match page {
+                Page::Skills => self.skills.refresh(),
+                Page::Plugins => self.plugins.refresh(),
+                Page::Agents => self.agents.refresh(),
+                _ => {}
+            }
+        }
+        if page == Page::Stats {
+            self.stats.refresh = true;
+        }
         self.page = page;
         self.open_slot = None;
     }
@@ -631,7 +962,7 @@ impl State {
             Page::Skills => self.skills.toggle(name),
             Page::Plugins => self.plugins.toggle(name),
             Page::Agents => self.agents.toggle(name),
-            Page::Sessions | Page::Router => {}
+            Page::Sessions | Page::Router | Page::Stats => {}
         }
     }
     fn select_session(&mut self, index: usize) {
@@ -768,7 +1099,11 @@ fn model_menu(s: &State, slot: usize, width: f32) -> El {
 }
 
 fn slot_card(s: &State, slot: usize) -> El {
-    let model = &s.models()[s.slot_model_idx[s.tier_idx][slot]];
+    let model = s
+        .models()
+        .get(s.slot_model_idx[s.tier_idx][slot])
+        .map(String::as_str)
+        .unwrap_or("Nessun modello disponibile");
     let chevron = Shape::new().stroke([[1., 3.], [4.5, 7.], [8., 3.]], 1.25, rgb(TEXT));
     let select = row()
         .key(SLOTS[slot])
@@ -863,6 +1198,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let width = cx.window_width() - 2. * INSET;
     let page = match s.page {
         Page::Sessions => sessions_page(s),
+        Page::Stats => stats::page(s),
         Page::Router => router_page(s),
         Page::Skills => catalog_page(&s.skills, width),
         Page::Plugins => catalog_page(&s.plugins, width),
@@ -895,6 +1231,8 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 fn main() {
     rune::run(AppSpec::<State> {
+        setup: Some(live::setup),
+        poll: Some(live::poll),
         min_size: Some((940., 460.)),
         scenes: &[
             ("sessions", |s| s.navigate(Page::Sessions)),
@@ -902,13 +1240,14 @@ fn main() {
             ("router", |s| s.navigate(Page::Router)),
             ("skills", |s| s.navigate(Page::Skills)),
             ("plugins", |s| s.navigate(Page::Plugins)),
+            ("stats", |s| s.navigate(Page::Stats)),
             ("agents", |s| s.navigate(Page::Agents)),
             ("off", |s| {
                 s.navigate(Page::Router);
                 s.toggle();
             }),
         ],
-        ..AppSpec::new("OC Router", (940., 460.), State::default, view)
+        ..AppSpec::new("OC Router", (940., 560.), State::default, view)
     });
 }
 #[cfg(test)]
