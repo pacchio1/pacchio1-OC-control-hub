@@ -143,6 +143,24 @@ def tray_states(now):
     return {sid: value for sid, (_, value) in signals.items()}
 
 
+def session_model(row, event, db=None):
+    if event and event.get("model"):
+        return clean(event["model"])
+    model = None
+    if db is not None:
+        last = db.execute("""
+            SELECT data->'$.model' FROM session_message
+            WHERE session_id=? AND type='assistant'
+              AND coalesce(data->>'$.model.id', data->>'$.model.modelID') IS NOT NULL
+            ORDER BY seq DESC LIMIT 1
+        """, (row["id"],)).fetchone()
+        if last:
+            model = json.loads(last[0])
+    model = model or json.loads(row["model"] or "{}") or {}
+    name = model.get("id") or model.get("modelID")
+    return "/".join(filter(None, (model.get("providerID"), name))) if name else "—"
+
+
 def main():
     root = Path(os.getenv("XDG_DATA_HOME") or Path.home()/".local/share")/"opencode"
     path = root/(os.getenv("OPENCODE_DB") or "opencode.db")
@@ -196,7 +214,9 @@ def main():
             request = db.execute("""SELECT data FROM session_message WHERE session_id=? AND type='user'
                 ORDER BY seq DESC LIMIT 1""",(sid,)).fetchone()
             text = next((clean(json.loads(p[1]).get("text"),700) for p in parts if p[0]=="text"),"")
-            print(f"{r['agent'] or 'Sessione'} · {status} · {kind} · {action}")
+            activity = "elaborazione" if action == "modello" else action
+            print(f"{r['agent'] or 'Sessione'} · {status} · {kind} · {activity}")
+            print(f"Modello · {session_model(r, event, db)}")
             tools = [json.loads(p[1]) for p in parts if p[0]=="tool"]
             if tools:
                 states = [(t.get("state") or {}).get("status") for t in tools]
@@ -253,9 +273,7 @@ def main():
             live |= busy
             stamp = max(stamp,updated)
             subs.append(f"{child['agent'] or name} · {outcome} · {phase} · {task}")
-        model = json.loads(r["model"] or "{}") or {}
-        model = "/".join(filter(None,[model.get("providerID"),model.get("id") or model.get("modelID")])) or "—"
-        model = signals.get(r["id"],{}).get("model") or model
+        model = session_model(r, signals.get(r["id"]))
         age = max(0,int(now-stamp/1000))
         seen = "ora" if age<10 else f"{age}s fa" if age<60 else f"{age//60} min fa" if age<3600 else time.strftime("%d/%m/%y %H:%M",time.localtime(stamp/1000))
         fields = [r["id"],str(int(live)),Path(r["directory"]).name or "/",r["directory"],model,kind,seen,title,status,action,"\n".join(subs),str(int(signal)),str(int(edited))]
