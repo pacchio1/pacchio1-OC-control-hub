@@ -1,5 +1,10 @@
 use super::*;
-use std::{collections::HashMap, process::Command, sync::mpsc};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader},
+    process::{Command, Output, Stdio},
+    sync::mpsc,
+};
 
 fn cli() -> Command {
     let bin =
@@ -31,6 +36,9 @@ fn output(cmd: &mut Command) -> Result<String, String> {
         .env("NO_COLOR", "1")
         .output()
         .map_err(|e| e.to_string())?;
+    output_text(out)
+}
+fn output_text(out: Output) -> Result<String, String> {
     let result = String::from_utf8_lossy(&out.stdout)
         .trim_end_matches('\n')
         .to_owned();
@@ -89,14 +97,61 @@ fn read() -> Result<Vec<SessionRow>, String> {
         })
         .collect()
 }
+const WORKER: &str = include_str!("../routing/worker.inc.jsonc");
+
+pub fn worker_enabled(dir: &Path) -> Result<bool, String> {
+    let path = dir.with_file_name("opencode.jsonc");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("{} · {error}. Verifica install-routing.sh", path.display()))?;
+    if text.contains(WORKER) {
+        Ok(true)
+    } else if text.contains("routing/active/") {
+        Err("Configurazione di routing personalizzata. Verifica opencode.jsonc.".into())
+    } else {
+        Ok(false)
+    }
+}
+
+pub fn route(s: &mut State, args: &[&str]) {
+    let Some((tx, _, wake)) = &s.live.channel else {
+        return;
+    };
+    if s.live.switching {
+        return;
+    }
+    let (tx, wake) = (tx.clone(), wake.clone());
+    let mut command = Command::new("/usr/bin/python3");
+    command
+        .args(["-I", "-c", include_str!("../scripts/oc-tier")])
+        .env("OC_ROUTER_BLOCK", WORKER)
+        .args(args);
+    s.live.switching = true;
+    s.routing_error = None;
+    std::thread::spawn(move || {
+        let _ = tx.send(Event::Routing(output(&mut command)));
+        wake();
+    });
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReportKind {
+    Local,
+    Analysis,
+    Review,
+}
+
 enum Event {
+    Routing(Result<String, String>),
     Rows(Result<Vec<SessionRow>, String>),
-    Report(String, String),
+    LocalSummary(String, String),
+    Report(String, ReportKind, String),
     Stats(Result<Vec<stats::Usage>, String>),
 }
 #[derive(Default)]
 pub struct Live {
     channel: Option<(mpsc::Sender<Event>, mpsc::Receiver<Event>, rune::Waker)>,
+    pub switching: bool,
+    pub local_summaries: HashMap<String, String>,
     pub reports: HashMap<String, String>,
     pub pending: Option<String>,
     pub error: Option<String>,
@@ -150,9 +205,15 @@ pub fn poll(s: &mut State, now: f64, _: &mut Tx) -> bool {
         });
     }
     let mut change = false;
+    let mut refresh = false;
     for event in rx.try_iter() {
         change = true;
         match event {
+            Event::Routing(result) => {
+                s.live.switching = false;
+                s.routing_error = result.err();
+                refresh = true;
+            }
             Event::Stats(result) => {
                 s.stats.data = Some(result);
                 s.stats.loading = false;
@@ -162,71 +223,122 @@ pub fn poll(s: &mut State, now: f64, _: &mut Tx) -> bool {
                 s.selected_session = selected
                     .and_then(|old| rows.iter().position(|r| r.id == old.id))
                     .unwrap_or(0);
-                s.live.review_model = std::fs::read_to_string(s.routing_dir.join("active/review"))
-                    .unwrap_or_default()
-                    .trim()
-                    .into();
+                refresh = true;
                 s.sessions = rows;
                 s.live.error = None;
             }
-            Event::Rows(Err(e)) => s.live.error = Some(e),
-            Event::Report(id, text) => {
+            Event::Rows(Err(e)) => {
+                refresh = true;
+                s.live.error = Some(e);
+            }
+            Event::LocalSummary(id, text) => {
+                s.live.local_summaries.insert(id, text);
+            }
+            Event::Report(id, kind, text) => {
                 s.live.pending = None;
-                s.live.reports.insert(id, text);
+                if kind == ReportKind::Local {
+                    s.live.local_summaries.insert(id, text);
+                } else {
+                    s.live.reports.insert(id, text);
+                }
             }
         }
     }
+    if refresh && !s.live.switching {
+        s.load_routing();
+    }
     change
 }
-pub fn report(s: &mut State, review: bool) {
+pub fn report(s: &mut State, kind: ReportKind) {
     let Some(row) = s.sessions.get(s.selected_session) else {
         return;
     };
     let Some((tx, _, wake)) = &s.live.channel else {
         return;
     };
-    if s.live.pending.is_some() || (review && row.live) {
+    if !s.worker_ready()
+        || worker_enabled(&s.routing_dir) != Ok(true)
+        || s.live.pending.is_some()
+        || (kind == ReportKind::Review && row.live)
+    {
         return;
     }
     let (tx, wake, id, path) = (tx.clone(), wake.clone(), row.id.clone(), row.path.clone());
-    let slot = s
-        .routing_dir
-        .join("active")
-        .join(if review { "review" } else { "search" });
-    let model = match slot_model(&slot) {
-        Ok(model) => model,
-        Err(error) => {
-            s.live.reports.insert(id, format!("Errore · {error}"));
-            return;
-        }
+    s.live.local_summaries.remove(&id);
+    s.live.reports.remove(&id);
+    let active = s.routing_dir.join("active");
+    let model = match kind {
+        ReportKind::Local => String::new(),
+        ReportKind::Analysis => slot_model(&active.join("search")).unwrap_or_default(),
+        ReportKind::Review => match slot_model(&active.join("review")) {
+            Ok(model) => model,
+            Err(error) => {
+                s.live.reports.insert(id, format!("Errore · {error}"));
+                return;
+            }
+        },
     };
     s.live.pending = Some(id.clone());
-    s.live.reports.insert(
-        id.clone(),
-        if review {
-            format!("Review in corso · {model}")
-        } else {
-            format!("Riassunto in corso · Search · {model}")
-        },
-    );
+    match kind {
+        ReportKind::Local => {
+            s.live
+                .local_summaries
+                .insert(id.clone(), "Lettura della sessione…".into());
+        }
+        ReportKind::Analysis => {
+            s.live
+                .reports
+                .insert(id.clone(), "Analisi del modello in corso…".into());
+        }
+        ReportKind::Review => {
+            s.live
+                .reports
+                .insert(id.clone(), format!("Review in corso · {model}"));
+        }
+    }
     std::thread::spawn(move || {
-        let result = if review {
-            run_review(&id, &path, &model)
-        } else {
-            output(
-                history()
-                    .args(["--summary", &id, &model])
-                    .arg(cli().get_program()),
-            )
-            .map(|text| format!("Riassunto · Search · {model}\n{text}"))
-            .map_err(|error| format!("Search · {model} · {error}"))
+        let result = match kind {
+            ReportKind::Local => output(history().args(["--summary", &id])),
+            ReportKind::Analysis => run_analysis(&id, &model, |local| {
+                let _ = tx.send(Event::LocalSummary(id.clone(), local));
+                wake();
+            }),
+            ReportKind::Review => run_review(&id, &path, &model),
         };
         let _ = tx.send(Event::Report(
             id,
+            kind,
             result.unwrap_or_else(|e| format!("Errore · {e}")),
         ));
         wake();
     });
+}
+
+fn run_analysis(id: &str, model: &str, on_local: impl FnOnce(String)) -> Result<String, String> {
+    let mut child = history()
+        .args(["--analyze", id, model])
+        .arg(cli().get_program())
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut reader = BufReader::new(child.stdout.as_mut().unwrap());
+    let mut line = String::new();
+    let first = reader.read_line(&mut line);
+    if matches!(first, Ok(n) if n > 0) {
+        on_local(line.trim_end().replace('\x1e', "\n"));
+    }
+    // A fast reply can already be buffered after the local summary.
+    let mut buffered = reader.buffer().to_vec();
+    let mut out = child.wait_with_output().map_err(|e| e.to_string())?;
+    first.map_err(|e| e.to_string())?;
+    if !buffered.is_empty() {
+        buffered.append(&mut out.stdout);
+        out.stdout = buffered;
+    }
+    output_text(out)
 }
 
 fn slot_model(slot: &Path) -> Result<String, String> {

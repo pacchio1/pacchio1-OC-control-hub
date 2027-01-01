@@ -3,10 +3,12 @@ set -euo pipefail
 cd "$(dirname "$0")"
 echo '432a98f6f315cb2ca126dacfd93c6b0aecdf71100c76cab9d3c22c121de1518d  ui-preview.html' | sha256sum -c -
 sed -n '/^#\[cfg(test)\]/,$p' src/main.rs | sha256sum -c <(echo '69335b3c67f6b8d4366a05abd7d4df43bd60bdd8a614d9d1625476c79ad3ed4c  -')
-sed -n '/^# Controlli Rune/,$p' "$0" | sha256sum -c <(echo '1aa3d98c14ad0fe436444835837414c1915c84c06d9a9cc832f3a70c8a17cc16  -')
+sed -n '/^# Controlli Rune/,$p' "$0" | sha256sum -c <(echo '3ce957002038ed1c6a2ef63fad218973ad9c620f036a6c0d8139399824897bca  -')
+python3 -B -m unittest discover -s tests
 cargo test --locked --offline
 cargo build --release --locked --offline
 cargo build --locked --offline
+python3 -I tests/worker_click.py "${CARGO_TARGET_DIR:-target}/debug/routing-ui"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export OC_ROUTER_SNAPSHOT=1
@@ -68,7 +70,7 @@ for i, page in enumerate(("Skills", "Plugins", "Agents"), 2):
         assert switches(nodes)[-1]["fill"] == color
         card = next(e for e in nodes if e["path"].endswith("/card-" + first))
         assert abs(card["opacity"] - opacity) < 0.001
-        assert any(e.get("text") == "Routing disattivato" for e in nodes)
+        assert any(e.get("text") == "Worker OFF" for e in nodes)
         assert any(e.get("text") == f'Azione: mv "{start}/{first}" "{end}/{first}"' for e in nodes)
     print("OK", page, "ON → OFF → ON")
 PY
@@ -157,7 +159,7 @@ def header(nodes, active, on=True):
     assert toggle["rect"] == [877, 27, 42, 24]
     assert toggle["fill"] == ("#3b82f6ff" if on else "#555555ff")
     assert key(nodes, "knob")["rect"] == [898 if on else 880, 30, 18, 18]
-    typography(nodes, "Routing attivo" if on else "Routing disattivato", 13)
+    typography(nodes, "Worker ON" if on else "Worker OFF", 13)
 
 sessions = render()
 header(sessions, 0)
@@ -181,7 +183,7 @@ typography(router, "Tier", 13, 600)
 typography(router, "Modello", 12, 400, "#b8b8b8")
 typography(router, "Catalogo da `opencode models`; i modelli dei file routing restano sempre disponibili.", 12, 400, "#888888")
 cards = [e for e in router if e["fill"] == "#252528ff"]
-slots = ["coding", "coding-fast", "review", "search"]
+slots = ["coding", "coding-fast", "review", "search", "review-final", "coding-hard"]
 assert len(cards) == len(slots)
 for i, (slot, card) in enumerate(zip(slots, cards)):
     typography(router, slot, 13, 600)
@@ -194,7 +196,7 @@ for i, (slot, card) in enumerate(zip(slots, cards)):
 for tier in data:
     nodes = render("tab-Router", tier, "coding", height=540)
     for slot in slots:
-        assert key(nodes, slot+"/#0")["text"] == data[tier][slot]
+        assert key(nodes, slot+"/#0")["text"] == data[tier]["review" if slot == "coding-hard" else slot]
     options = [e["text"] for e in nodes if "text" in e and "/model-" in e["path"]]
     assert options == possible[tier], options
 picked = render("tab-Router", "coding", "model-1")
@@ -203,4 +205,10 @@ off = render("tab-Router", "routing")
 header(off, 1, False)
 assert abs(key(off, "Router/#0")["opacity"] - 0.45) < 1e-7
 assert not any(e.get("text") == "(routing disattivato)" for e in off)
+sessions_off = render("routing")
+for action in ("summary", "review"):
+    assert abs(key(sessions_off, action)["opacity"] - 0.45) < 1e-7
+back = render("tab-Router", "free", "routing", "openrouter", "routing")
+header(back, 1)
+assert key(back, "coding/#0")["text"] == data["free"]["coding"]
 PY

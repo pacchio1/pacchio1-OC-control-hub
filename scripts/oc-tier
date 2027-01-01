@@ -1,0 +1,146 @@
+#!/usr/bin/python3 -I
+"""oc-tier opencode | openrouter | free | on | off | status | set TIER SLOT MODEL"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "opencode"
+CONFIG = ROOT / "opencode.jsonc"
+ROUTING = ROOT / "routing"
+ACTIVE = ROUTING / "active"
+TIERS = ("opencode", "openrouter", "free")
+SLOTS = ("coding", "coding-fast", "coding-hard", "search", "review", "review-final")
+ALIASES = {"credits": "opencode", "or": "openrouter", "complete-free": "free",
+           "cf": "free", "show": "status"}
+
+
+def worker_block():
+    # L'AppImage incorpora sia lo script sia il frammento di configurazione.
+    if "__file__" not in globals():
+        return os.environ["OC_ROUTER_BLOCK"]
+    return (Path(__file__).resolve().parents[1] / "routing/worker.inc.jsonc").read_text()
+
+
+def parse_config(text):
+    # Mantieni le posizioni dei caratteri per inserire il blocco fuori dai commenti.
+    tokens = r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/'
+    clean = re.sub(tokens, lambda m: m[0] if m[0][0] == '"' else " " * len(m[0]), text)
+    data = json.loads(re.sub(r',\s*(?=[}\]])', '', clean))
+    if not isinstance(data, dict):
+        raise ValueError("Configurazione OpenCode non valida")
+    return data, clean.index("{") + 1
+
+
+def profiles(text):
+    block = worker_block() + "\n"
+    if not block.strip() or "routing/active/" not in block:
+        raise ValueError("Blocco del worker non valido")
+    base = text.replace(block, "", 1)
+    if "routing/active/" in base:
+        raise ValueError("Routing personalizzato in opencode.jsonc, modifica annullata")
+    data, start = parse_config(base)
+    if base != text:
+        return base, text
+    if data.keys() & {"model", "agents", "providers"}:
+        return base, None
+    if base[start:].startswith("\n"):
+        start += 1
+    # Mantieni la disposizione originale della configurazione dei DotFiles.
+    anchor = '\n  "mcp": {'
+    if anchor in base and "mcp" in data:
+        start = base.index(anchor) + 1
+    enabled = base[:start] + block + base[start:]
+    parse_config(enabled)
+    return base, enabled
+
+
+def atomic(path, value, link=False):
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / "new"
+        if link:
+            staged.symlink_to(value)
+        else:
+            staged.write_text(value)
+            staged.chmod(path.stat().st_mode & 0o777 if path.exists() else 0o600)
+        staged.replace(path)
+
+
+def change(path, old, new, link=False):
+    if old == new:
+        return
+    cli = Path.home() / ".opencode/bin/opencode"
+    atomic(path, new, link)
+    try:
+        subprocess.run([cli if cli.is_file() else "opencode", "reload"], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+    except (OSError, subprocess.SubprocessError) as error:
+        atomic(path, old, link)
+        raise ValueError("Ricarica fallita, modifica annullata. Verifica OpenCode e usa /reload.") from error
+
+
+def validate(model):
+    if not re.fullmatch(r'[\w.][\w.-]*/[\w.:~+/@-]+', model):
+        raise ValueError("Modello non valido")
+
+
+def run(args):
+    command = ALIASES.get(args[0], args[0])
+    if command not in (*TIERS, "set", "on", "off", "status") or len(args) != (4 if command == "set" else 1):
+        raise ValueError(__doc__)
+    text = CONFIG.read_text()
+    base, routed = profiles(text)
+    enabled = base != text
+    if command == "off":
+        change(CONFIG, text, base)
+        return
+    tier = os.readlink(ACTIVE)
+    if command == "status":
+        print("Worker ON" if enabled else "Worker OFF")
+        label = "tier attivo" if enabled else "tier salvato"
+        print(f"{label}: {tier}\n")
+        for slot in SLOTS:
+            print(f"  {slot:16} {(ACTIVE / slot).read_text().strip()}")
+        return
+    if not enabled and command != "on":
+        raise ValueError("Worker OFF, riattiva il routing prima di cambiare modello")
+    target = command if command in TIERS else tier
+    if target not in TIERS:
+        raise ValueError("Tier non valido")
+    if command == "set" and (args[1] != tier or args[2] not in SLOTS):
+        raise ValueError("Tier cambiato o slot non valido")
+    for slot in SLOTS:
+        if command == "set" and args[2] == slot:
+            validate(args[3])
+        else:
+            validate((ROUTING / target / slot).read_text().strip())
+    if command == "on":
+        if routed is None:
+            raise ValueError("Conflitto con model, agents o providers in opencode.jsonc")
+        change(CONFIG, text, routed)
+    elif command in TIERS:
+        change(ACTIVE, tier, target, link=True)
+    else:
+        path = ROUTING / tier / args[2]
+        change(path, path.read_text(), args[3] + "\n")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] in (["help"], ["--help"], ["-h"]):
+        print(__doc__)
+        sys.exit()
+    try:
+        if len(sys.argv) < 2:
+            raise ValueError(__doc__)
+        lock = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            run(sys.argv[1:])
+        finally:
+            os.close(lock)
+    except (OSError, ValueError) as error:
+        sys.exit(f"oc-tier: {error}")

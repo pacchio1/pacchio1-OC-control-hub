@@ -1,5 +1,5 @@
 //! OC Router UI (rune) - layout allineato alla preview HTML.
-//! Logica routing modellata in Blood in ../clone-batle/hello/main.blood.
+//! La UI e la CLI condividono scripts/oc-tier.
 
 #![forbid(unsafe_code)]
 
@@ -30,16 +30,22 @@ const MOCK_MODELS: [&[&str]; 3] = [
         "console-openrouter/nvidia/nemotron-3.5-lightning:free",
     ],
 ];
-const DEFAULT_SLOT_MODEL_IDX: [[usize; 5]; 3] = [[0, 1, 2, 3, 2], [0, 1, 2, 3, 2], [0, 1, 0, 1, 0]];
+const DEFAULT_SLOT_MODEL_IDX: [[usize; 6]; 3] =
+    [[0, 1, 2, 3, 2, 2], [0, 1, 2, 3, 2, 2], [0, 1, 0, 1, 0, 0]];
 
 const TIERS: &[(&str, &str)] = &[
     ("opencode", "OpenCode"),
     ("openrouter", "OpenRouter"),
     ("free", "complete free"),
 ];
-// DATA contiene anche review-final, mentre SLOTS nel mock ne visualizza quattro.
-const SLOTS: &[&str] = &["coding", "coding-fast", "review", "search", "review-final"];
-const VISIBLE_SLOTS: usize = 4;
+const SLOTS: &[&str] = &[
+    "coding",
+    "coding-fast",
+    "review",
+    "search",
+    "review-final",
+    "coding-hard",
+];
 
 fn snapshot_mode() -> bool {
     std::env::var_os("OC_ROUTER_SNAPSHOT").is_some()
@@ -227,6 +233,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         let routing_dir = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
@@ -729,7 +736,8 @@ fn sessions_page(s: &State) -> El {
                 .wrap(),
         )
     }
-    let suggest = sess.edited
+    let suggest = s.worker_ready()
+        && sess.edited
         && !sess.live
         && !s
             .live
@@ -745,38 +753,52 @@ fn sessions_page(s: &State) -> El {
         ))
     }
     let mut buttons = row().gap(10.).items_center();
-    for (name, key, review) in [
-        ("Riassunto", "summary", false),
-        ("Avvia review", "review", true),
+    use live::ReportKind;
+    let primary = if suggest { ReportKind::Review } else { ReportKind::Local };
+    for (name, key, kind) in [
+        ("Riassunto", "summary", ReportKind::Local),
+        ("Analizza con il modello", "analyze", ReportKind::Analysis),
+        ("Avvia review", "review", ReportKind::Review),
     ] {
+        let review = kind == ReportKind::Review;
         buttons = buttons.child(
             row()
                 .key(key)
                 .role("button")
                 .label(name)
-                .focusable(true)
-                .disabled(s.live.pending.is_some() || (review && sess.live))
-                .opacity(if review && sess.live { 0.45 } else { 1. })
-                .help(if review && sess.live {
+                .focusable(s.worker_ready())
+                .disabled(!s.worker_ready() || s.live.pending.is_some() || (review && sess.live))
+                .opacity(if !s.worker_ready() || review && sess.live {
+                    0.45
+                } else {
+                    1.
+                })
+                .help(if !s.worker_ready() {
+                    "Richiede Worker ON"
+                } else if review && sess.live {
                     "Attendi che la sessione e i subagenti abbiano finito"
                 } else {
-                    name
+                    match kind {
+                        ReportKind::Local => "Mostra i dati locali della sessione",
+                        ReportKind::Analysis => "Invia gli estratti della sessione al modello per analizzare l’approccio seguito",
+                        ReportKind::Review => name,
+                    }
                 })
                 .px(16.)
                 .h(32.)
                 .items_center()
                 .radius(6.)
-                .fill(rgb(if review == suggest {
+                .fill(rgb(if kind == primary {
                     0x2764bd
                 } else {
                     0x374051
                 }))
                 .hover_fill(rgb(0x3c76c8))
-                .on_press(move |st: &mut State| live::report(st, review))
+                .on_press(move |st: &mut State| live::report(st, kind))
                 .child(heading(name)),
         );
     }
-    if !s.live.review_model.is_empty() {
+    if s.worker_ready() && !s.live.review_model.is_empty() {
         let model = &s.live.review_model;
         buttons = buttons.child(
             label(
@@ -799,10 +821,34 @@ fn sessions_page(s: &State) -> El {
         .child(el().w_full().h(1.).fill(rgb(BORDER)))
         .child(buttons);
     list = list.child(panel);
+    let local = s.live.local_summaries.get(&sess.id);
+    if let Some(text) = local {
+        list = list.child(el().h(8.)).child(
+            card(col())
+                .key("summary-local")
+                .gap(6.)
+                .child(heading("Riassunto locale · ultimi aggiornamenti"))
+                .child(body(text).w_full().wrap_anywhere()),
+        );
+    }
     if let Some(text) = s.live.reports.get(&sess.id) {
-        list = list
-            .child(el().h(8.))
-            .child(card(col()).child(body(text).w_full().wrap_anywhere()));
+        let mut report = card(col());
+        let mut content = text.as_str();
+        if local.is_some() {
+            report = report
+                .key("summary-model")
+                .gap(6.)
+                .child(heading("Analisi del modello"));
+            if let Some((model, analysis)) = text.split_once('\n') {
+                report = report
+                    .child(label(model, 12., 400., MUTED).w_full().wrap_anywhere())
+                    .child(heading("Approccio seguito"));
+                content = analysis;
+            }
+        }
+        list = list.child(el().h(8.)).child(
+            report.child(body(content).w_full().wrap_anywhere()),
+        );
     }
     list
 }
@@ -880,12 +926,15 @@ fn header(s: &State) -> El {
                 .role("switch")
                 .label("Routing")
                 .checked(s.enabled)
-                .focusable(true)
+                .disabled(s.live.switching)
+                .focusable(!s.live.switching)
                 .on_press(State::toggle)
-                .child(body(if s.enabled {
-                    "Routing attivo"
+                .child(body(if s.live.switching {
+                    "Ricarica…"
+                } else if s.enabled {
+                    "Worker ON"
                 } else {
-                    "Routing disattivato"
+                    "Worker OFF"
                 }))
                 .child(switch(s.enabled).key("toggle")),
         )
@@ -953,9 +1002,17 @@ impl State {
         self.page = page;
         self.open_slot = None;
     }
+    fn worker_ready(&self) -> bool {
+        self.enabled && !self.live.switching
+    }
+
     fn toggle(&mut self) {
-        self.enabled = !self.enabled;
         self.open_slot = None;
+        if cfg!(test) || snapshot_mode() {
+            self.enabled = !self.enabled;
+        } else {
+            live::route(self, &[if self.enabled { "off" } else { "on" }]);
+        }
     }
     fn toggle_item(&mut self, name: &str) {
         match self.page {
@@ -971,41 +1028,52 @@ impl State {
         }
     }
     fn load_routing(&mut self) {
-        if let Ok(target) = std::fs::read_link(self.routing_dir.join("active")) {
-            if let Some(name) = target.file_name().and_then(|n| n.to_str()) {
-                if let Some(index) = TIERS.iter().position(|tier| tier.0 == name) {
-                    self.tier_idx = index;
-                }
+        self.enabled = match live::worker_enabled(&self.routing_dir) {
+            Ok(enabled) => enabled,
+            Err(error) => {
+                self.routing_error = Some(error);
+                false
             }
+        };
+        if !self.enabled {
+            self.open_slot = None;
+            self.live.review_model.clear();
+        } else {
+            self.live.review_model =
+                std::fs::read_to_string(self.routing_dir.join("active/review"))
+                    .unwrap_or_default()
+                    .trim()
+                    .into();
+        }
+        if let Ok(target) = std::fs::read_link(self.routing_dir.join("active"))
+            && let Some(name) = target.file_name().and_then(|n| n.to_str())
+            && let Some(index) = TIERS.iter().position(|tier| tier.0 == name)
+        {
+            if index != self.tier_idx {
+                self.open_slot = None;
+            }
+            self.tier_idx = index;
         }
         for (tier_idx, (tier, _)) in TIERS.iter().enumerate() {
             for (slot_idx, slot) in SLOTS.iter().enumerate() {
                 if let Ok(value) = std::fs::read_to_string(self.routing_dir.join(tier).join(slot)) {
                     let model = value.trim();
-                    if let Some(index) = self.models_by_tier[tier_idx]
+                    let catalog = &mut self.models_by_tier[tier_idx];
+                    let index = catalog
                         .iter()
                         .position(|candidate| candidate == model)
-                    {
-                        self.slot_model_idx[tier_idx][slot_idx] = index;
-                    }
+                        .unwrap_or_else(|| {
+                            catalog.push(model.to_owned());
+                            catalog.len() - 1
+                        });
+                    self.slot_model_idx[tier_idx][slot_idx] = index;
                 }
             }
         }
     }
 
-    #[cfg_attr(test, allow(dead_code))]
-    fn write_slot(&mut self, slot: usize, model: &str) -> Result<(), String> {
-        let tier = TIERS[self.tier_idx].0;
-        let path = self.routing_dir.join(tier).join(SLOTS[slot]);
-        let temp = path.with_extension(format!("tmp-{}", std::process::id()));
-        std::fs::write(&temp, format!("{model}\n")).map_err(|e| e.to_string())?;
-        std::fs::rename(&temp, &path).map_err(|e| e.to_string())?;
-        let _ = std::process::Command::new("opencode").arg("reload").spawn();
-        Ok(())
-    }
-
     fn select_tier(&mut self, index: usize) {
-        if !self.enabled || index >= TIERS.len() {
+        if !self.worker_ready() || index >= TIERS.len() {
             return;
         }
         if cfg!(test) || snapshot_mode() {
@@ -1013,38 +1081,19 @@ impl State {
             self.open_slot = None;
             return;
         }
-        let tier = TIERS[index].0;
-        let script = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default()
-            .join(".local/bin/oc-tier");
-        let result = if script.is_file() {
-            std::process::Command::new(script).arg(tier).status()
-        } else {
-            std::process::Command::new("oc-tier").arg(tier).status()
-        };
-        match result {
-            Ok(status) if status.success() => {
-                self.tier_idx = index;
-                self.routing_error = None;
-                self.open_slot = None;
-                self.load_routing();
-            }
-            Ok(status) => self.routing_error = Some(format!("oc-tier: {status}")),
-            Err(error) => self.routing_error = Some(format!("oc-tier: {error}")),
-        }
+        live::route(self, &[TIERS[index].0]);
     }
     fn models(&self) -> &[String] {
         &self.models_by_tier[self.tier_idx]
     }
     fn open(&mut self, slot: usize) {
-        if self.enabled && self.page == Page::Router && slot < SLOTS.len() {
+        if self.worker_ready() && self.page == Page::Router && slot < SLOTS.len() {
             self.open_slot = Some(slot);
         }
     }
     fn choose(&mut self, index: usize) {
         if let Some(slot) = self.open_slot
-            && self.enabled
+            && self.worker_ready()
             && index < self.models().len()
         {
             let model = self.models()[index].clone();
@@ -1053,13 +1102,7 @@ impl State {
                 self.open_slot = None;
                 return;
             }
-            match self.write_slot(slot, &model) {
-                Ok(()) => {
-                    self.slot_model_idx[self.tier_idx][slot] = index;
-                    self.routing_error = None;
-                }
-                Err(error) => self.routing_error = Some(format!("Salvataggio modello: {error}")),
-            }
+            live::route(self, &["set", TIERS[self.tier_idx].0, SLOTS[slot], &model]);
             self.open_slot = None;
         }
     }
@@ -1117,8 +1160,8 @@ fn slot_card(s: &State, slot: usize) -> El {
         .border(1., rgb(0x555555))
         .role("combobox")
         .label(SLOTS[slot])
-        .focusable(s.enabled)
-        .disabled(!s.enabled)
+        .focusable(s.worker_ready())
+        .disabled(!s.worker_ready())
         .on_press(move |st: &mut State| st.open(slot))
         .child(body(model).grow(1.))
         .child(el().size(9., 10.).shape(chevron));
@@ -1161,15 +1204,15 @@ fn router_page(s: &State) -> El {
                 .items_center()
                 .role("radio")
                 .checked(checked)
-                .focusable(s.enabled)
-                .disabled(!s.enabled)
+                .focusable(s.worker_ready())
+                .disabled(!s.worker_ready())
                 .on_press(move |st: &mut State| st.select_tier(i))
                 .child(radio)
                 .child(body(name)),
         );
     }
     let mut grid = col().w_full().equal_columns(2).gap(SLOT_GAP);
-    for slot in 0..VISIBLE_SLOTS {
+    for slot in 0..SLOTS.len() {
         grid = grid.child(slot_card(s, slot));
     }
     col()
@@ -1186,11 +1229,6 @@ fn router_page(s: &State) -> El {
         .child(note(
             "Catalogo da `opencode models`; i modelli dei file routing restano sempre disponibili.",
         ))
-        .child(if let Some(error) = &s.routing_error {
-            note(error)
-        } else {
-            el()
-        })
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -1220,8 +1258,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(14.)
         .fill(rgb(BG))
         .border(1., rgb(0x333333))
-        .child(header(s))
-        .child(viewport);
+        .child(header(s));
+    let root = if let Some(error) = &s.routing_error {
+        root.child(label(error, 12., 500., 0xff9999).w_full().wrap())
+    } else {
+        root
+    }
+    .child(viewport);
     if let Some(slot) = s.open_slot {
         root.child(model_menu(s, slot, width))
     } else {
@@ -1244,7 +1287,7 @@ fn main() {
             ("agents", |s| s.navigate(Page::Agents)),
             ("off", |s| {
                 s.navigate(Page::Router);
-                s.toggle();
+                s.enabled = false;
             }),
         ],
         ..AppSpec::new("OC Router", (940., 560.), State::default, view)
