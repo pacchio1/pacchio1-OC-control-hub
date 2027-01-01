@@ -189,23 +189,37 @@ pub fn report(s: &mut State, review: bool) {
         return;
     }
     let (tx, wake, id, path) = (tx.clone(), wake.clone(), row.id.clone(), row.path.clone());
-    let slot = s.routing_dir.join("active/review");
+    let slot = s
+        .routing_dir
+        .join("active")
+        .join(if review { "review" } else { "search" });
+    let model = match slot_model(&slot) {
+        Ok(model) => model,
+        Err(error) => {
+            s.live.reports.insert(id, format!("Errore · {error}"));
+            return;
+        }
+    };
     s.live.pending = Some(id.clone());
     s.live.reports.insert(
         id.clone(),
         if review {
-            "Review in corso…"
+            format!("Review in corso · {model}")
         } else {
-            "Preparo il riassunto…"
-        }
-        .into(),
+            format!("Riassunto in corso · Search · {model}")
+        },
     );
     std::thread::spawn(move || {
         let result = if review {
-            run_review(&id, &path, &slot)
+            run_review(&id, &path, &model)
         } else {
-            output(history().arg(&id))
-                .map(|t| format!("Riassunto locale · ultimi aggiornamenti\n{t}"))
+            output(
+                history()
+                    .args(["--summary", &id, &model])
+                    .arg(cli().get_program()),
+            )
+            .map(|text| format!("Riassunto · Search · {model}\n{text}"))
+            .map_err(|error| format!("Search · {model} · {error}"))
         };
         let _ = tx.send(Event::Report(
             id,
@@ -215,12 +229,22 @@ pub fn report(s: &mut State, review: bool) {
     });
 }
 
-fn run_review(id: &str, path: &str, slot: &Path) -> Result<String, String> {
-    let model = std::fs::read_to_string(slot).map_err(|e| format!("Slot review · {e}"))?;
-    let model = model.trim();
-    if !model.contains('/') || model.contains(char::is_whitespace) {
-        return Err("Modello review non valido".into());
+fn slot_model(slot: &Path) -> Result<String, String> {
+    let name = slot.file_name().unwrap_or_default().to_string_lossy();
+    let value = std::fs::read_to_string(slot).map_err(|e| format!("Slot {name} · {e}"))?;
+    let model = value.trim();
+    if model.starts_with('-')
+        || model.contains(char::is_whitespace)
+        || !model
+            .split_once('/')
+            .is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
+    {
+        return Err(format!("Modello {name} non valido"));
     }
+    Ok(model.into())
+}
+
+fn run_review(id: &str, path: &str, model: &str) -> Result<String, String> {
     let text=output(cli().current_dir(path).args(["run","--session",id,"--fork","--agent","plan","--model",model,
         "Esegui una code review in sola lettura del lavoro di questa sessione. Controlla il diff relativo alla richiesta e le modifiche dei subagenti. Ignora modifiche estranee. Riporta in italiano problemi per gravità, file, riga e test mancanti. Se non puoi attribuire il diff alla sessione dichiaralo. Non modificare alcun file."]))?;
     if text.is_empty() {
