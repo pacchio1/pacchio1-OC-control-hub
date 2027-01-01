@@ -237,6 +237,10 @@ def openrouter_settings():
     # AppImage runs from a temporary mount, so use the original file's directory.
     image = os.environ.get("APPIMAGE")
     path = (Path(image).parent if image else Path.cwd()) / ".env"
+    # Local builds keep .env in the repo even when the AppImage is moved elsewhere.
+    fallback = os.environ.get("OC_ROUTER_ENV")
+    if not path.is_file() and fallback and Path(fallback).is_file():
+        path = Path(fallback)
     settings = {}
     if path.is_file():
         for line in path.read_text(encoding="utf-8").splitlines():

@@ -28,6 +28,7 @@ pub fn reload() -> Result<(), String> {
 fn history() -> Command {
     let mut c = Command::new("/usr/bin/python3");
     c.args(["-I", "-c", include_str!("sessions.py")]);
+    c.env("OC_ROUTER_ENV", concat!(env!("CARGO_MANIFEST_DIR"), "/.env"));
     c
 }
 fn output(cmd: &mut Command) -> Result<String, String> {
@@ -249,6 +250,17 @@ pub fn poll(s: &mut State, now: f64, _: &mut Tx) -> bool {
     }
     change
 }
+pub fn refresh_sessions(s: &mut State) {
+    let Some((tx, _, wake)) = &s.live.channel else {
+        return;
+    };
+    let (tx, wake) = (tx.clone(), wake.clone());
+    std::thread::spawn(move || {
+        let _ = tx.send(Event::Rows(read()));
+        wake();
+    });
+}
+
 pub fn report(s: &mut State, kind: ReportKind) {
     let Some(row) = s.sessions.get(s.selected_session) else {
         return;

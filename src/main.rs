@@ -543,14 +543,41 @@ fn short(value: &str) -> El {
         .ellipsis("…")
         .help(value.to_owned())
 }
+fn refresh_button() -> El {
+    static ICON: std::sync::LazyLock<Pixels> =
+        std::sync::LazyLock::new(|| icon(include_str!("../ICONS/refresh.svg"), false));
+    el()
+        .key("refresh-sessions")
+        .size(26., 26.)
+        .radius(6.)
+        .center()
+        .role("button")
+        .label("Aggiorna sessioni")
+        .help("Aggiorna sessioni")
+        .focusable(true)
+        .border(1., rgb(BORDER))
+        .fill(rgb(PANEL))
+        .hover_fill(rgb(0x36435a))
+        .on_press(|st: &mut State| live::refresh_sessions(st))
+        .child(el().size(16., 16.).pixels_fit(&ICON, SurfaceFit::Fit))
+}
 fn sessions_page(s: &State) -> El {
     let Some(sess) = s.sessions.get(s.selected_session) else {
-        return section("Sessioni").child(note(
-            s.live
-                .error
-                .as_deref()
-                .unwrap_or("Nessuna sessione disponibile."),
-        ));
+        return section("Sessioni")
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(8.)
+                    .child(
+                        note(s.live
+                            .error
+                            .as_deref()
+                            .unwrap_or("Nessuna sessione disponibile."))
+                        .grow(1.),
+                    )
+                    .child(refresh_button()),
+            );
     };
     let mut projects = Vec::<(usize, usize, usize)>::new();
     let mut positions = std::collections::HashMap::new();
@@ -684,11 +711,23 @@ fn sessions_page(s: &State) -> El {
                     .grow(1.)
                     .gap(9.)
                     .child(
-                        heading(format!("Sessioni · {group_count}    {}", sess.path))
+                        row()
                             .w_full()
-                            .wrap_anywhere()
-                            .max_lines(1)
-                            .ellipsis("…"),
+                            .items_center()
+                            .gap(8.)
+                            .child(
+                                col().w(0.).grow(1.).child(
+                                    heading(format!(
+                                        "Sessioni · {group_count}    {}",
+                                        sess.path
+                                    ))
+                                    .w_full()
+                                    .wrap_anywhere()
+                                    .max_lines(1)
+                                    .ellipsis("…"),
+                                ),
+                            )
+                            .child(refresh_button()),
                     )
                     .child(right),
             ),

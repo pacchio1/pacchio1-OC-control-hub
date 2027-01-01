@@ -57,6 +57,30 @@ class SummaryTest(unittest.TestCase):
     def test_env_model_overrides_search(self):
         self.check_openrouter("opencode/other", "nvidia/nemotron-3.5-lightning:free")
 
+    def test_env_fallback_when_appimage_dir_has_none(self):
+        script = Path(__file__).resolve().parents[1]/"src/sessions.py"
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.dict("os.environ", {
+                 "HOME": folder,
+                 "APPIMAGE": str(Path(folder)/"images/router.AppImage"),
+                 "OC_ROUTER_ENV": str(Path(folder)/"repo/.env"),
+             }), \
+             patch("sqlite3.connect", return_value=self.session_db()), \
+             patch("urllib.request.urlopen") as send, patch("subprocess.run") as run, \
+             patch.object(sys, "argv", ["sessions.py", "--analyze", "main", "opencode/other", "opencode"]), \
+             patch("builtins.print") as display:
+            (Path(folder)/"repo").mkdir()
+            (Path(folder)/"repo/.env").write_text(
+                "OPENROUTER_API_KEY=test-key\nOPENROUTER_MODEL=nvidia/demo:free\n")
+            send.return_value.__enter__.return_value = io.StringIO(
+                '{"choices":[{"message":{"content":"Sintesi"}}]}')
+            runpy.run_path(str(script), run_name="__main__")
+            display.assert_any_call(".env · openrouter/nvidia/demo:free")
+            self.assertEqual(display.call_args.args, ("Sintesi",))
+            run.assert_not_called()
+        payload = json.loads(send.call_args.args[0].data)
+        self.assertEqual(payload["model"], "nvidia/demo:free")
+
     def check_openrouter(self, model, override):
         script = Path(__file__).resolve().parents[1]/"src/sessions.py"
         with tempfile.TemporaryDirectory() as folder, \
