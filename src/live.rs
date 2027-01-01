@@ -100,10 +100,39 @@ fn read() -> Result<Vec<SessionRow>, String> {
 }
 const WORKER: &str = include_str!("../routing/worker.inc.jsonc");
 
+#[cfg(target_os = "linux")]
+pub fn install_routing(dir: &Path) -> Result<(), String> {
+    if dir.with_file_name("opencode.jsonc").is_file()
+        && dir.join("active").is_symlink()
+        && TIERS.iter().all(|(tier, _)| {
+            SLOTS.iter().all(|slot| dir.join(tier).join(slot).is_file())
+        })
+    {
+        return Ok(());
+    }
+
+    macro_rules! profile {
+        ($tier:literal) => {
+            profile!($tier, "coding", "coding-fast", "coding-hard", "search", "review", "review-final")
+        };
+        ($tier:literal, $($slot:literal),+) => {
+            [$(concat!($tier, "/", $slot, "=", include_str!(concat!("../routing/", $tier, "/", $slot)))),+]
+        };
+    }
+
+    let mut command = Command::new("/bin/bash");
+    command
+        .args(["-c", include_str!("../install-routing.sh"), "oc-router", "--ui"])
+        .args(profile!("opencode"))
+        .args(profile!("openrouter"))
+        .args(profile!("free"));
+    output(&mut command).map(|_| ())
+}
+
 pub fn worker_enabled(dir: &Path) -> Result<bool, String> {
     let path = dir.with_file_name("opencode.jsonc");
     let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("{} · {error}. Verifica install-routing.sh", path.display()))?;
+        .map_err(|error| format!("{} · {error}", path.display()))?;
     if text.contains(WORKER) {
         Ok(true)
     } else if text.contains("routing/active/") {

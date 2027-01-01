@@ -8,6 +8,7 @@ import tempfile
 import time
 
 app = Path(sys.argv[1]).resolve()
+profiles = Path(__file__).resolve().parents[1] / "routing"
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp)
     env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=str(home / "config"),
@@ -17,21 +18,27 @@ with tempfile.TemporaryDirectory() as tmp:
     cli.parent.mkdir(parents=True)
     cli.write_text('#!/bin/sh\necho "$@" >> "$HOME/calls"\n')
     cli.chmod(0o700)
-    subprocess.run(["./install-routing.sh"], env=env, check=True, capture_output=True)
     config = home / "config/opencode/opencode.jsonc"
-    before = config.read_bytes()
+    routing = config.parent / "routing"
+    before = b"{\n}\n"
     script = home / "input.json"
     script.write_text(json.dumps([{"t": 0.1, "type": "click", "key": "routing"}]))
     for enabled in (True, False):
         # Due processi diversi verificano anche la persistenza dopo il riavvio.
         subprocess.run([app, "--scale", "1", "--script", script, "--tree", home / "tree.json",
                         "--snap", home / "app.png", "--at", "2", "--settle"],
-                       env=env, check=True, capture_output=True, timeout=30)
+                       cwd=home, env=env, check=True, capture_output=True, timeout=30)
         for _ in range(100):
             if ("routing/active/" in config.read_text()) == enabled:
                 break
             time.sleep(.02)
         assert ("routing/active/" in config.read_text()) == enabled
+        if enabled:
+            assert os.readlink(routing / "active") == "opencode"
+            for slot in profiles.glob("*/*"):
+                assert (routing / slot.relative_to(profiles)).read_bytes() == slot.read_bytes()
+            (routing / "free/search").write_text("test/personalizzato\n")
+    assert (routing / "free/search").read_text() == "test/personalizzato\n"
     assert config.read_bytes() == before
     assert (home / "calls").read_text().splitlines() == ["models", "reload", "models", "reload"]
     print("OK Worker OFF → ON → OFF con riavvio e reload")

@@ -241,6 +241,12 @@ impl Default for State {
             })
             .join("opencode/routing");
         let snapshots = cfg!(test) || snapshot_mode();
+        #[cfg(target_os = "linux")]
+        let install_error = if snapshots {
+            None
+        } else {
+            live::install_routing(&routing_dir).err()
+        };
         let (models_by_tier, model_error) = if snapshots {
             (
                 MOCK_MODELS
@@ -346,13 +352,17 @@ impl Default for State {
                 },
             ],
         };
-        if !cfg!(test) && !snapshot_mode() {
+        if !snapshots {
             state.sessions.clear();
             let root = state.routing_dir.parent().unwrap();
             state.skills.connect(root, "skills", "backup-skill/off");
             state.plugins.connect(root, "plugins", "plugins-off");
             state.agents.connect(root, "agents", "agents-off");
             state.load_routing();
+            #[cfg(target_os = "linux")]
+            if let Some(error) = install_error {
+                state.routing_error = Some(error);
+            }
         }
         state
     }

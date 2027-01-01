@@ -4,9 +4,9 @@ Il pulsante in alto a destra e `oc-tier` modificano la configurazione globale di
 
 ## Installazione su Linux
 
-Dalla radice di questa repo, con Python 3 e OpenCode installati, esegui `./install-routing.sh`. L'installer collega `~/.local/bin/oc-tier` a questa repo. Mantieni il checkout nella stessa posizione oppure ripeti l'installazione dopo averlo spostato.
+Con OpenCode e Python 3 (`/usr/bin/python3`) installati, rendi eseguibile l'AppImage e avviala. Al primo avvio la UI crea i profili e gli slot mancanti con i valori incorporati. Su una nuova installazione il worker parte spento con il profilo `opencode` preselezionato. Attivalo con il pulsante in alto a destra.
 
-La configurazione si trova in `${XDG_CONFIG_HOME:-$HOME/.config}/opencode`. Se `opencode.jsonc` e `routing` puntano ai DotFiles, l'installer ne fa copie locali e conserva lo stato, il tier e gli slot esistenti. Per migrare un altro computer, esegui l'installer prima di aggiornare i vecchi DotFiles. Su una nuova installazione il worker parte spento con il profilo `opencode` preselezionato. L'installer si può ripetere senza azzerare le scelte.
+La configurazione si trova in `${XDG_CONFIG_HOME:-$HOME/.config}/opencode`. Per installare anche il comando `oc-tier` o migrare una configurazione collegata ai DotFiles, esegui `./install-routing.sh` dalla radice della repo. L'installer crea copie locali dei collegamenti `opencode.jsonc` e `routing` e conserva lo stato, il tier e gli slot esistenti. Collega `~/.local/bin/oc-tier` alla repo. Se sposti il checkout, ripeti l'installazione.
 
 ## Uso
 
