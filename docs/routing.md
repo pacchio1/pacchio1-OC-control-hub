@@ -44,3 +44,21 @@ Per modificare i modelli usa gli slot. Se il frammento gestito viene modificato 
 ## Verifica
 
 `./verify.sh` copre le transizioni dei tre profili, il ripristino in caso di errore, la migrazione e i clic Rune in una home temporanea. Per controllare gli agenti risolti con OpenCode 2.7 usa `opencode debug agents --standalone`.
+
+## Release Linux x86_64
+
+Il [workflow AppImage](../.github/workflows/appimage.yml) crea una release GitHub quando invii un nuovo tag che inizia con `v` seguito da una cifra. Per pubblicare la versione 0.1.0 dal commit corrente esegui:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+La release contiene `Routing-UI-x86_64.AppImage` e il file `Routing-UI-x86_64.AppImage.sha256`. Per provare la build senza pubblicare, apri **Actions → AppImage Linux x86_64 → Run workflow** e scarica l’artefatto della build.
+
+Dopo il download, verifica il checksum e rendi eseguibile l’AppImage.
+
+```sh
+sha256sum --check Routing-UI-x86_64.AppImage.sha256
+chmod +x Routing-UI-x86_64.AppImage
+```

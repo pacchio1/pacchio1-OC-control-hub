@@ -1,0 +1,81 @@
+name: AppImage Linux x86_64
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Installa Rust e le dipendenze Linux
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers \
+            librsvg2-bin squashfs-tools
+
+      - name: Scarica e verifica appimagetool
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset=appimagetool-x86_64.AppImage
+          digest=$(gh api repos/AppImage/appimagetool/releases/tags/continuous \
+            --jq '.assets[] | select(.name == "appimagetool-x86_64.AppImage") | .digest')
+          gh release download continuous --repo AppImage/appimagetool \
+            --pattern "$asset" --output "$RUNNER_TEMP/appimagetool"
+          echo "${digest#sha256:}  $RUNNER_TEMP/appimagetool" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Compila e verifica l’AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          ./build-linux.sh
+          image=Routing-UI-x86_64.AppImage
+          "./$image" --appimage-extract > /dev/null
+          test -x squashfs-root/AppRun
+          cmp target/release/routing-ui squashfs-root/AppRun
+          sha256sum "$image" > "$image.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: routing-ui-linux-x86_64
+          path: |
+            Routing-UI-x86_64.AppImage
+            Routing-UI-x86_64.AppImage.sha256
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: routing-ui-linux-x86_64
+
+      - name: Pubblica la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          image=Routing-UI-x86_64.AppImage
+          sha256sum --check "$image.sha256"
+          gh release create "$TAG" "$image" "$image.sha256" \
+            --verify-tag --generate-notes --title "$TAG"
