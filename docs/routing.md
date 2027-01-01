@@ -31,6 +31,8 @@ oc-tier off
 | `review` | Revisione standard su richiesta |
 | `review-final` | Revisione finale su richiesta |
 
+In **OC Router** apri **Avanzate** sotto i quattro slot principali per modificare `coding-hard` e `review-final`. La sezione è chiusa all’avvio. Ogni profilo conserva le proprie scelte anche quando la richiudi.
+
 Nella pagina **INFO sessioni**, **Riassunto** legge solo lo storico locale. **Analizza con il modello** aggiorna il riassunto e invia gli estratti della sessione al modello per descrivere approccio, motivazioni e verifiche. Per usare direttamente OpenRouter, configura `OPENROUTER_API_KEY` e `OPENROUTER_MODEL` nel file `.env` accanto all’AppImage. Lascia vuoto il modello per seguire lo slot Search.
 
 Le descrizioni degli agenti guidano la delega. La scelta del profilo è manuale. Un esaurimento del credito o la difficoltà del prompt non cambiano automaticamente il profilo.

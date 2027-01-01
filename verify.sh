@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 echo '432a98f6f315cb2ca126dacfd93c6b0aecdf71100c76cab9d3c22c121de1518d  ui-preview.html' | sha256sum -c -
 sed -n '/^#\[cfg(test)\]/,$p' src/main.rs | sha256sum -c <(echo '69335b3c67f6b8d4366a05abd7d4df43bd60bdd8a614d9d1625476c79ad3ed4c  -')
-sed -n '/^# Controlli Rune/,$p' "$0" | sha256sum -c <(echo '3ce957002038ed1c6a2ef63fad218973ad9c620f036a6c0d8139399824897bca  -')
+sed -n '/^# Controlli Rune/,$p' "$0" | sha256sum -c <(echo '2e3a66281ea27898b291569694e4535eee72aa29b1491852812fe704059280d9  -')
 python3 -B -m unittest discover -s tests
 cargo test --locked --offline
 cargo build --release --locked --offline
@@ -183,22 +183,40 @@ typography(router, "Tier", 13, 600)
 typography(router, "Modello", 12, 400, "#b8b8b8")
 typography(router, "Catalogo da `opencode models`; i modelli dei file routing restano sempre disponibili.", 12, 400, "#888888")
 cards = [e for e in router if e["fill"] == "#252528ff"]
-slots = ["coding", "coding-fast", "review", "search", "review-final", "coding-hard"]
+slots = ["coding", "coding-fast", "review", "search"]
+advanced = ["review-final", "coding-hard"]
+assert key(router, "advanced")["role"] == "button"
+typography(router, "Avanzate", 13, 600)
+assert [e["label"] for e in router if e["role"] == "combobox"] == slots
 assert len(cards) == len(slots)
+router = render("tab-Router", "advanced", height=640)
+slots += advanced
+cards = [e for e in router if e["fill"] == "#252528ff"]
+assert len(cards) == len(slots)
+assert [e["label"] for e in router if e["role"] == "combobox"] == slots
 for i, (slot, card) in enumerate(zip(slots, cards)):
     typography(router, slot, 13, 600)
     x, y, w, h = card["rect"]
     assert (x, w, card["radius"], card["borderColor"]) == (21+455*(i%2), 443, 8, "#3a3a3dff")
-    assert abs(y - cards[0]["rect"][1] - (i//2)*(h+12)) < 0.02
+    expected_y = cards[0]["rect"][1] + (i//2)*(h+12)
+    if slot in advanced:
+        expected_y += key(router, "advanced")["rect"][3]
+    assert abs(y - expected_y) < 0.02
     select = key(router, slot)
     assert select["rect"][3] == 32 and select["radius"] == 6
     assert select["fill"] == "#1a1a1cff" and select["borderColor"] == "#555555ff"
 for tier in data:
-    nodes = render("tab-Router", tier, "coding", height=540)
+    nodes = render("tab-Router", tier, "advanced", "coding", height=640)
     for slot in slots:
         assert key(nodes, slot+"/#0")["text"] == data[tier]["review" if slot == "coding-hard" else slot]
     options = [e["text"] for e in nodes if "text" in e and "/model-" in e["path"]]
     assert options == possible[tier], options
+    for slot in advanced:
+        changed = render("tab-Router", tier, "advanced", slot, "model-1",
+                         "advanced", "advanced", height=640)
+        assert key(changed, slot+"/#0")["text"] == possible[tier][1]
+collapsed = render("tab-Router", "advanced", "advanced")
+assert [e["label"] for e in collapsed if e["role"] == "combobox"] == slots[:4]
 picked = render("tab-Router", "coding", "model-1")
 assert key(picked, "coding/#0")["text"] == possible["opencode"][1]
 off = render("tab-Router", "routing")

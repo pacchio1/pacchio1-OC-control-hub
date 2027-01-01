@@ -219,6 +219,7 @@ struct State {
     models_by_tier: Vec<Vec<String>>,
     routing_error: Option<String>,
     tier_idx: usize,
+    advanced_open: bool,
     open_slot: Option<usize>,
     slot_model_idx: [[usize; SLOTS.len()]; TIERS.len()],
     selected_session: usize,
@@ -258,6 +259,7 @@ impl Default for State {
             models_by_tier,
             routing_error: model_error,
             tier_idx: 0,
+            advanced_open: false,
             open_slot: None,
             slot_model_idx: if snapshots {
                 DEFAULT_SLOT_MODEL_IDX
@@ -1172,6 +1174,16 @@ fn slot_card(s: &State, slot: usize) -> El {
         .child(select)
 }
 
+fn slot_grid(s: &State, advanced: bool) -> El {
+    let mut grid = col().w_full().equal_columns(2).gap(SLOT_GAP);
+    for (slot, &name) in SLOTS.iter().enumerate() {
+        if matches!(name, "coding-hard" | "review-final") == advanced {
+            grid = grid.child(slot_card(s, slot));
+        }
+    }
+    grid
+}
+
 fn router_page(s: &State) -> El {
     let mut options = row().gap(16.).role("radiogroup").label("Tier");
     for (i, &(id, name)) in TIERS.iter().enumerate() {
@@ -1211,11 +1223,29 @@ fn router_page(s: &State) -> El {
                 .child(body(name)),
         );
     }
-    let mut grid = col().w_full().equal_columns(2).gap(SLOT_GAP);
-    for slot in 0..SLOTS.len() {
-        grid = grid.child(slot_card(s, slot));
-    }
-    col()
+    let arrow = if s.advanced_open {
+        [[1., 3.], [5., 7.], [9., 3.]]
+    } else {
+        [[3., 1.], [7., 5.], [3., 9.]]
+    };
+    let advanced = row()
+        .key("advanced")
+        .role("button")
+        .label("Avanzate")
+        .checked(s.advanced_open)
+        .focusable(true)
+        .w_full()
+        .h(32.)
+        .px(8.)
+        .gap(9.)
+        .items_center()
+        .radius(6.)
+        .hover_fill(rgb(SELECTED))
+        .on_press(|st: &mut State| st.advanced_open = !st.advanced_open)
+        .child(el().size(10., 10.).shape(Shape::new().stroke(arrow, 1.5, rgb(MUTED))))
+        .child(heading("Avanzate"))
+        .child(el().grow(1.).h(1.).fill(rgb(BORDER)));
+    let mut page = col()
         .w_full()
         .opacity(if s.enabled { 1. } else { 0.45 })
         .child(heading("Tier").min_h(18.))
@@ -1224,7 +1254,13 @@ fn router_page(s: &State) -> El {
         .child(el().h(10.))
         .child(heading(format!("Modelli per slot (tier: {})", TIERS[s.tier_idx].1)).min_h(18.))
         .child(el().h(6.))
-        .child(grid)
+        .child(slot_grid(s, false))
+        .child(el().h(6.))
+        .child(advanced);
+    if s.advanced_open {
+        page = page.child(el().h(6.)).child(slot_grid(s, true));
+    }
+    page
         .child(el().h(4.))
         .child(note(
             "Catalogo da `opencode models`; i modelli dei file routing restano sempre disponibili.",
