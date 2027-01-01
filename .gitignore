@@ -1,4 +1,6 @@
 /target
 /.env
 
-*.AppImmage
+*.AppImage
+*.exe
+*.sha256
