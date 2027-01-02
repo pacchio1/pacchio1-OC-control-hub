@@ -286,7 +286,36 @@ pub fn action(
         .child(heading(name))
 }
 
-fn field(input: El) -> El {
+// Con alcuni layout Win32 (es. Wine) Rune scambia lettere e cifre per tasti
+// multimediali. Recupera il carattere solo se manca la normale mappatura.
+fn recover_character(base: Option<char>, mods: rune::Mods, text: &str) -> bool {
+    base.is_none()
+        && (mods == rune::Mods::NONE || mods == rune::Mods::SHIFT)
+        && matches!(text.as_bytes(), [b] if b.is_ascii_graphic())
+}
+
+fn field(input: El, insert: fn(&mut Settings, &str)) -> El {
+    let input = if cfg!(windows) {
+        input.on_physical_input(move |s: &mut State, event, tx| {
+            let rune::PhysicalInput::Key {
+                pressed: true,
+                mods,
+                text: Some(text),
+                ..
+            } = event
+            else {
+                return false;
+            };
+            if !recover_character(tx.key_base(), *mods, text) {
+                return false;
+            }
+            insert(&mut s.settings, text);
+            s.settings.notice = None;
+            true
+        })
+    } else {
+        input
+    };
     input
         .w_full()
         .h(36.)
@@ -355,6 +384,7 @@ pub fn page(s: &State) -> El {
                 )
                 .on_secret_edit(|s: &mut State| &mut s.settings.key)
                 .on_submit(|s: &mut State, _| s.settings.submit()),
+            |s, text| s.key.insert(text),
         )),
     );
     if settings.stored {
@@ -401,7 +431,7 @@ pub fn page(s: &State) -> El {
             .child(field(text_input(&settings.model, TextStyle::new(13., 400.)).single_line().key("analysis-model")
                 .label("Modello OpenRouter").placeholder("Segui lo slot Search", rgb(MUTED))
                 .on_edit(|s: &mut State| &mut s.settings.model)
-                .on_submit(|s: &mut State, _| s.settings.submit())))
+                .on_submit(|s: &mut State, _| s.settings.submit()), |s, text| s.model.insert(text)))
             .child(label("Usa autore/modello, ad esempio nvidia/nemotron-3.5-lightning:free. Lascia vuoto per seguire lo slot Search.", 12., 400., MUTED).w_full().wrap())
             .child(buttons))
         .child(card(col()).gap(6.)
@@ -429,7 +459,21 @@ pub fn page(s: &State) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rune::Mods;
     use tempfile::tempdir;
+
+    #[test]
+    fn unmapped_characters_preserve_normal_typing_and_shortcuts() {
+        assert!(recover_character(None, Mods::NONE, "b"));
+        assert!(recover_character(None, Mods::SHIFT, "B"));
+        assert!(!recover_character(Some('b'), Mods::NONE, "b"));
+        for mods in [Mods::CTRL, Mods::CMD, Mods::ALT, Mods::LOGO] {
+            assert!(!recover_character(None, mods, "v"));
+        }
+        for value in ["", "\r", "\t", "test"] {
+            assert!(!recover_character(None, Mods::NONE, value));
+        }
+    }
 
     #[test]
     fn first_start_is_portable_and_private() {
