@@ -23,8 +23,8 @@ jobs:
           rustup default 1.99.1
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers \
-            squashfs-tools xvfb xauth
+            libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libvulkan1 mesa-vulkan-drivers \
+            squashfs-tools xvfb xauth x11-utils
 
       - name: Verifica versione e test Linux
         run: |
@@ -64,7 +64,11 @@ jobs:
           test -x squashfs-root/AppRun
           cmp target/release/routing-ui squashfs-root/AppRun
           test -z "$(find squashfs-root -name .env -o -name '*.sh' -o -name '*.py')"
-          xvfb-run -a python3 -I tests/package.py "$image"
+          # Mantieni lo stesso display X11 anche quando si chiude l'ultimo client
+          # fra una verifica e il successivo avvio dell'AppImage.
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          xvfb-run -a -e /dev/stderr -s "-screen 0 1360x850x24 -noreset -nolisten tcp" \
+            bash -ec 'xdpyinfo >/dev/null && python3 -I tests/package.py "$1"' _ "$image"
           sha256sum "$image" > "$image.sha256"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
