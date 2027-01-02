@@ -1,164 +1,22 @@
 use super::*;
-use std::{
-    collections::HashMap,
-    io::{BufRead, BufReader},
-    process::{Command, Output, Stdio},
-    sync::mpsc,
-};
+use std::{collections::HashMap, sync::mpsc};
 
-fn cli() -> Command {
-    let bin =
-        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".opencode/bin/opencode");
-    Command::new(if bin.is_file() {
-        bin
-    } else {
-        "opencode".into()
-    })
-}
-
-pub fn reload() -> Result<(), String> {
-    let out = cli().arg("reload").output().map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err("Ricarica fallita, usa /reload in OpenCode".into())
-    }
-}
-
-fn history() -> Command {
-    let mut c = Command::new("/usr/bin/python3");
-    c.args(["-I", "-c", include_str!("sessions.py")]);
-    c.env("OC_ROUTER_ENV", concat!(env!("CARGO_MANIFEST_DIR"), "/.env"));
-    c
-}
-fn output(cmd: &mut Command) -> Result<String, String> {
-    let out = cmd
-        .stdin(std::process::Stdio::null())
-        .env("NO_COLOR", "1")
-        .output()
-        .map_err(|e| e.to_string())?;
-    output_text(out)
-}
-fn output_text(out: Output) -> Result<String, String> {
-    let result = String::from_utf8_lossy(&out.stdout)
-        .trim_end_matches('\n')
-        .to_owned();
-    if out.status.success() {
-        Ok(result)
-    } else {
-        let error = String::from_utf8_lossy(&out.stderr);
-        Err(error
-            .lines()
-            .chain(result.lines())
-            .find(|s| !s.trim().is_empty())
-            .unwrap_or("Operazione fallita")
-            .chars()
-            .take(400)
-            .collect())
-    }
-}
-fn read() -> Result<Vec<SessionRow>, String> {
-    output(&mut history())?
-        .lines()
-        .map(|line| {
-            let v: Vec<_> = line.split('\t').collect();
-            let [
-                id,
-                busy,
-                project,
-                path,
-                model,
-                detail,
-                seen,
-                title,
-                status,
-                action,
-                subs,
-                signal,
-                edited,
-            ] = v[..]
-            else {
-                return Err("Formato sessione non valido".into());
-            };
-            Ok(SessionRow {
-                id: id.into(),
-                live: busy == "1",
-                signal: signal == "1",
-                edited: edited == "1",
-                project: project.into(),
-                path: path.into(),
-                model: model.into(),
-                detail: detail.into(),
-                seen: seen.into(),
-                title: title.into(),
-                status: status.into(),
-                action: action.into(),
-                subs: subs.replace('\x1e', "\n"),
-            })
-        })
-        .collect()
-}
-const WORKER: &str = include_str!("../routing/worker.inc.jsonc");
-
-#[cfg(target_os = "linux")]
-pub fn install_routing(dir: &Path) -> Result<(), String> {
-    if dir.with_file_name("opencode.jsonc").is_file()
-        && dir.join("active").is_symlink()
-        && TIERS.iter().all(|(tier, _)| {
-            SLOTS.iter().all(|slot| dir.join(tier).join(slot).is_file())
-        })
-    {
-        return Ok(());
-    }
-
-    macro_rules! profile {
-        ($tier:literal) => {
-            profile!($tier, "coding", "coding-fast", "coding-hard", "search", "review", "review-final")
-        };
-        ($tier:literal, $($slot:literal),+) => {
-            [$(concat!($tier, "/", $slot, "=", include_str!(concat!("../routing/", $tier, "/", $slot)))),+]
-        };
-    }
-
-    let mut command = Command::new("/bin/bash");
-    command
-        .args(["-c", include_str!("../install-routing.sh"), "oc-router", "--ui"])
-        .args(profile!("opencode"))
-        .args(profile!("openrouter"))
-        .args(profile!("free"));
-    output(&mut command).map(|_| ())
-}
-
-pub fn worker_enabled(dir: &Path) -> Result<bool, String> {
-    let path = dir.with_file_name("opencode.jsonc");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|error| format!("{} · {error}", path.display()))?;
-    if text.contains(WORKER) {
-        Ok(true)
-    } else if text.contains("routing/active/") {
-        Err("Configurazione di routing personalizzata. Verifica opencode.jsonc.".into())
-    } else {
-        Ok(false)
-    }
-}
-
-pub fn route(s: &mut State, args: &[&str]) {
+pub fn route(s: &mut State, change: routing::Change) {
     let Some((tx, _, wake)) = &s.live.channel else {
         return;
     };
-    if s.live.switching {
+    if s.live.switching || s.linked {
         return;
     }
-    let (tx, wake) = (tx.clone(), wake.clone());
-    let mut command = Command::new("/usr/bin/python3");
-    command
-        .args(["-I", "-c", include_str!("../scripts/oc-tier")])
-        .env("OC_ROUTER_BLOCK", WORKER)
-        .args(args);
+    let (tx, wake, dir) = (tx.clone(), wake.clone(), s.routing_dir.clone());
     s.live.switching = true;
     s.routing_error = None;
     std::thread::spawn(move || {
-        let _ = tx.send(Event::Routing(output(&mut command)));
+        let _ = tx.send(Event::Routing(routing::apply(
+            &dir,
+            change,
+            opencode::reload,
+        )));
         wake();
     });
 }
@@ -171,7 +29,8 @@ pub enum ReportKind {
 }
 
 enum Event {
-    Routing(Result<String, String>),
+    Models(Result<String, String>),
+    Routing(Result<(), String>),
     Rows(Result<Vec<SessionRow>, String>),
     LocalSummary(String, String),
     Report(String, ReportKind, String),
@@ -181,6 +40,7 @@ enum Event {
 pub struct Live {
     channel: Option<(mpsc::Sender<Event>, mpsc::Receiver<Event>, rune::Waker)>,
     pub switching: bool,
+    pub catalog_error: Option<String>,
     pub local_summaries: HashMap<String, String>,
     pub reports: HashMap<String, String>,
     pub pending: Option<String>,
@@ -188,7 +48,7 @@ pub struct Live {
     pub review_model: String,
 }
 fn latest_signal() -> Option<std::time::SystemTime> {
-    let dir = PathBuf::from(std::env::var_os("HOME")?).join(".config/opencode-tray");
+    let dir = files::tray();
     std::fs::read_dir(dir)
         .ok()?
         .flatten()
@@ -202,10 +62,17 @@ pub fn setup(s: &mut State, wake: rune::Waker) {
     }
     let (tx, rx) = mpsc::channel();
     s.live.channel = Some((tx.clone(), rx, wake.clone()));
+    // Le voci già salvate sono subito disponibili, anche con la CLI lenta o assente.
+    let (models_tx, models_wake) = (tx.clone(), wake.clone());
+    std::thread::spawn(move || {
+        let models = opencode::run(opencode::cli().arg("models"), None, 30);
+        let _ = models_tx.send(Event::Models(models));
+        models_wake();
+    });
     std::thread::spawn(move || {
         loop {
             let version = latest_signal();
-            if tx.send(Event::Rows(read())).is_err() {
+            if tx.send(Event::Rows(history::read())).is_err() {
                 break;
             }
             wake();
@@ -229,7 +96,7 @@ pub fn poll(s: &mut State, now: f64, _: &mut Tx) -> bool {
         s.stats.last = now;
         let (tx, wake) = (tx.clone(), wake.clone());
         std::thread::spawn(move || {
-            let result = output(history().arg("--stats")).and_then(stats::parse);
+            let result = history::statistics();
             let _ = tx.send(Event::Stats(result));
             wake();
         });
@@ -239,6 +106,12 @@ pub fn poll(s: &mut State, now: f64, _: &mut Tx) -> bool {
     for event in rx.try_iter() {
         change = true;
         match event {
+            Event::Models(Ok(output)) => {
+                s.models_by_tier = model_catalog(&s.routing_dir, &parse_model_list(&output));
+                s.open_slot = None;
+                refresh = true;
+            }
+            Event::Models(Err(error)) => s.live.catalog_error = Some(error),
             Event::Routing(result) => {
                 s.live.switching = false;
                 s.routing_error = result.err();
@@ -285,7 +158,7 @@ pub fn refresh_sessions(s: &mut State) {
     };
     let (tx, wake) = (tx.clone(), wake.clone());
     std::thread::spawn(move || {
-        let _ = tx.send(Event::Rows(read()));
+        let _ = tx.send(Event::Rows(history::read()));
         wake();
     });
 }
@@ -298,16 +171,20 @@ pub fn report(s: &mut State, kind: ReportKind) {
         return;
     };
     if !s.worker_ready()
-        || worker_enabled(&s.routing_dir) != Ok(true)
+        || routing::worker_enabled(&s.routing_dir) != Ok(true)
         || s.live.pending.is_some()
         || (kind == ReportKind::Review && row.live)
     {
         return;
     }
+    let env = s.settings.path.clone();
     let (tx, wake, id, path) = (tx.clone(), wake.clone(), row.id.clone(), row.path.clone());
     s.live.local_summaries.remove(&id);
     s.live.reports.remove(&id);
-    let active = s.routing_dir.join("active");
+    let Ok(tier) = routing::active(&s.routing_dir) else {
+        return;
+    };
+    let active = s.routing_dir.join(tier);
     let model = match kind {
         ReportKind::Local => String::new(),
         ReportKind::Analysis => slot_model(&active.join("search")).unwrap_or_default(),
@@ -339,8 +216,8 @@ pub fn report(s: &mut State, kind: ReportKind) {
     }
     std::thread::spawn(move || {
         let result = match kind {
-            ReportKind::Local => output(history().args(["--summary", &id])),
-            ReportKind::Analysis => run_analysis(&id, &model, |local| {
+            ReportKind::Local => history::report(&id, false).map(|(local, _)| local),
+            ReportKind::Analysis => analysis::run(&id, &model, &env, |local| {
                 let _ = tx.send(Event::LocalSummary(id.clone(), local));
                 wake();
             }),
@@ -355,51 +232,19 @@ pub fn report(s: &mut State, kind: ReportKind) {
     });
 }
 
-fn run_analysis(id: &str, model: &str, on_local: impl FnOnce(String)) -> Result<String, String> {
-    let mut child = history()
-        .args(["--analyze", id, model])
-        .arg(cli().get_program())
-        .env("NO_COLOR", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let mut reader = BufReader::new(child.stdout.as_mut().unwrap());
-    let mut line = String::new();
-    let first = reader.read_line(&mut line);
-    if matches!(first, Ok(n) if n > 0) {
-        on_local(line.trim_end().replace('\x1e', "\n"));
-    }
-    // A fast reply can already be buffered after the local summary.
-    let mut buffered = reader.buffer().to_vec();
-    let mut out = child.wait_with_output().map_err(|e| e.to_string())?;
-    first.map_err(|e| e.to_string())?;
-    if !buffered.is_empty() {
-        buffered.append(&mut out.stdout);
-        out.stdout = buffered;
-    }
-    output_text(out)
-}
-
 fn slot_model(slot: &Path) -> Result<String, String> {
     let name = slot.file_name().unwrap_or_default().to_string_lossy();
     let value = std::fs::read_to_string(slot).map_err(|e| format!("Slot {name} · {e}"))?;
     let model = value.trim();
-    if model.starts_with('-')
-        || model.contains(char::is_whitespace)
-        || !model
-            .split_once('/')
-            .is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
-    {
+    if routing::validate(model).is_err() {
         return Err(format!("Modello {name} non valido"));
     }
     Ok(model.into())
 }
 
 fn run_review(id: &str, path: &str, model: &str) -> Result<String, String> {
-    let text=output(cli().current_dir(path).args(["run","--session",id,"--fork","--agent","plan","--model",model,
-        "Esegui una code review in sola lettura del lavoro di questa sessione. Controlla il diff relativo alla richiesta e le modifiche dei subagenti. Ignora modifiche estranee. Riporta in italiano problemi per gravità, file, riga e test mancanti. Se non puoi attribuire il diff alla sessione dichiaralo. Non modificare alcun file."]))?;
+    let text=opencode::run(opencode::cli().current_dir(path).args(["run","--session",id,"--fork","--agent","plan","--model",model,
+        "Esegui una code review in sola lettura del lavoro di questa sessione. Controlla il diff relativo alla richiesta e le modifiche dei subagenti. Ignora modifiche estranee. Riporta in italiano problemi per gravità, file, riga e test mancanti. Se non puoi attribuire il diff alla sessione dichiaralo. Non modificare alcun file."]), None, 300)?;
     if text.is_empty() {
         return Err("Review senza risposta".into());
     }

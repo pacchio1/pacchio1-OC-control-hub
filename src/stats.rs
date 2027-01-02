@@ -3,15 +3,15 @@ use std::collections::BTreeMap;
 
 type Counts = [u64; 5];
 pub struct Usage {
-    bucket: usize,
-    root: String,
-    sid: String,
-    model: String,
-    agent: String,
-    title: String,
-    counts: Counts,
-    day: String,
-    savings: Option<f64>,
+    pub(super) bucket: usize,
+    pub(super) root: String,
+    pub(super) sid: String,
+    pub(super) model: String,
+    pub(super) agent: String,
+    pub(super) title: String,
+    pub(super) counts: Counts,
+    pub(super) day: String,
+    pub(super) savings: Option<f64>,
 }
 pub fn parse(data: String) -> Result<Vec<Usage>, String> {
     data.lines()
@@ -76,7 +76,7 @@ fn number(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
             out.push('.')
         }
         out.push(c)

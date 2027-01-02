@@ -24,7 +24,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev libwayland-dev libvulkan1 mesa-vulkan-drivers \
-            librsvg2-bin squashfs-tools
+            squashfs-tools xvfb xauth
+
+      - name: Verifica versione e test Linux
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$version"; fi
+          cargo test --release --locked
 
       - name: Scarica e verifica appimagetool
         env:
@@ -43,11 +49,22 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
-          ./build-linux.sh
+          cargo build --release --locked
+          stage="$RUNNER_TEMP/AppDir"
+          mkdir -p "$stage/usr/bin"
+          cp -a AppDir/{AppRun,.DirIcon,routing-ui.desktop,routing-ui.svg,routing-ui.png} "$stage/"
+          cp -a AppDir/usr/share "$stage/usr/"
+          install -m 755 target/release/routing-ui "$stage/usr/bin/routing-ui"
+          runtime="$RUNNER_TEMP/runtime"
+          head -c "$(appimagetool --appimage-offset)" "$(command -v appimagetool)" > "$runtime"
+          chmod +x "$runtime"
           image=Routing-UI-x86_64.AppImage
+          ARCH=x86_64 appimagetool --no-appstream --runtime-file "$runtime" "$stage" "$image"
           "./$image" --appimage-extract > /dev/null
           test -x squashfs-root/AppRun
           cmp target/release/routing-ui squashfs-root/AppRun
+          test -z "$(find squashfs-root -name .env -o -name '*.sh' -o -name '*.py')"
+          xvfb-run -a python3 -I tests/package.py "$image"
           sha256sum "$image" > "$image.sha256"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -60,6 +77,8 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: "-C target-feature=+crt-static"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,12 +90,17 @@ jobs:
           rustup toolchain install 1.99.1 --profile minimal
           rustup default 1.99.1
 
-      - name: Compila l’eseguibile Windows
+      - name: Compila e verifica l’eseguibile Windows
         shell: pwsh
         run: |
+          cargo test --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $exe = 'Routing-UI-x86_64.exe'
           Copy-Item target/release/routing-ui.exe $exe
+          python -I tests/package.py $exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           [System.IO.File]::WriteAllText("$PWD/$exe.sha256", "$hash  $exe`n")
 
@@ -115,4 +139,20 @@ jobs:
           gh release create "$TAG" \
             Routing-UI-x86_64.AppImage Routing-UI-x86_64.AppImage.sha256 \
             Routing-UI-x86_64.exe Routing-UI-x86_64.exe.sha256 \
-            --verify-tag --generate-notes --title "$TAG"
+            --verify-tag --title "OC Router $TAG" --notes "$(cat <<'EOF'
+          Scarica un solo file per il tuo sistema x86_64.
+
+          - **Windows** — avvia `Routing-UI-x86_64.exe`.
+          - **Linux** — rendi eseguibile `Routing-UI-x86_64.AppImage` e aprila. Senza FUSE puoi usare `./Routing-UI-x86_64.AppImage --appimage-extract-and-run`.
+
+          OC Router usa la CLI di OpenCode. Include SQLite e i profili di routing. Non servono Python, script di installazione o il codice sorgente.
+
+          Al primo avvio il worker è spento. Attivalo in alto a destra per usare il routing. In **Impostazioni** puoi salvare la chiave e il modello OpenRouter nel file `.env` indicato dall’app. La chiave è facoltativa e viene salvata in chiaro. Tieni il file privato.
+
+          I file `.sha256` consentono la verifica dei download.
+          EOF
+          )"
+          gh release download "$TAG" --dir verifica --pattern 'Routing-UI-x86_64.*'
+          for file in Routing-UI-x86_64.*; do
+            cmp "$file" "verifica/$file"
+          done

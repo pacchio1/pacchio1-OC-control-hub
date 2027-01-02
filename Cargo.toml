@@ -1,7 +1,15 @@
 [package]
 name = "routing-ui"
-version = "0.1.2"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
+jsonc-parser = "0.35"
 rune = { git = "https://github.com/anomalyco/rune", rev = "82b73d2d929fd175a4c2fcefd82e9bb3b5ed3c00" }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = "1"
+tempfile = "3"
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs"] }

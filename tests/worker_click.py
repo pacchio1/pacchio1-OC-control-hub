@@ -12,7 +12,8 @@ profiles = Path(__file__).resolve().parents[1] / "routing"
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp)
     env = dict(os.environ, HOME=tmp, XDG_CONFIG_HOME=str(home / "config"),
-               XDG_DATA_HOME=str(home / "data"), GSETTINGS_BACKEND="memory")
+               XDG_DATA_HOME=str(home / "data"), GSETTINGS_BACKEND="memory",
+               OC_ROUTER_ENV=str(home / ".env"))
     env.pop("OC_ROUTER_SNAPSHOT", None)
     cli = home / ".opencode/bin/opencode"
     cli.parent.mkdir(parents=True)

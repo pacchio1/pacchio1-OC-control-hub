@@ -1,10 +1,18 @@
 //! OC Router UI (rune) - layout allineato alla preview HTML.
-//! La UI e la CLI condividono scripts/oc-tier.
+//! L'eseguibile contiene profili, configurazione e lettura dello storico.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod analysis;
+mod files;
+mod history;
 mod live;
+mod opencode;
+mod routing;
+mod settings;
 mod stats;
+mod tier;
 use rune::{AppSpec, Cx, El, col, el, row, text};
 use rune::{
     Color, Cursor, Curve, Easing, Pixels, ScrollSpec, Shape, SurfaceFit, SvgRasterOptions,
@@ -79,6 +87,7 @@ enum Page {
     Plugins,
     Agents,
     Stats,
+    Settings,
 }
 
 #[derive(Clone, Debug)]
@@ -162,20 +171,7 @@ impl Catalog {
         let dest = Path::new(dst).join(name);
         let moved = (|| -> std::io::Result<()> {
             std::fs::create_dir_all(dst)?;
-            let result = std::process::Command::new("mv")
-                .args(["-T", "--no-clobber", "--"])
-                .arg(&source)
-                .arg(&dest)
-                .output()?;
-            if !result.status.success() {
-                return Err(std::io::Error::other(
-                    String::from_utf8_lossy(&result.stderr).to_string(),
-                ));
-            }
-            if source.symlink_metadata().is_ok() {
-                return Err(std::io::Error::other("Destinazione già esistente"));
-            }
-            Ok(())
+            files::move_item(&source, &dest)
         })();
         let status = if dst == &self.on_path {
             "attivato"
@@ -185,7 +181,7 @@ impl Catalog {
         self.action = Some(match moved {
             Ok(()) => format!(
                 "{name} · {status} · {}",
-                live::reload()
+                opencode::reload()
                     .err()
                     .unwrap_or_else(|| "OpenCode ricaricato".into())
             ),
@@ -216,6 +212,7 @@ struct State {
     enabled: bool,
     page: Page,
     routing_dir: PathBuf,
+    linked: bool,
     models_by_tier: Vec<Vec<String>>,
     routing_error: Option<String>,
     tier_idx: usize,
@@ -225,6 +222,7 @@ struct State {
     selected_session: usize,
     live: live::Live,
     stats: stats::Stats,
+    settings: settings::Settings,
     sessions: Vec<SessionRow>,
     skills: Catalog,
     plugins: Catalog,
@@ -233,37 +231,29 @@ struct State {
 
 impl Default for State {
     fn default() -> Self {
-        let routing_dir = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config")
-            })
-            .join("opencode/routing");
+        let routing_dir = files::config().join("opencode/routing");
         let snapshots = cfg!(test) || snapshot_mode();
-        #[cfg(target_os = "linux")]
+        let linked = !snapshots && routing::linked(&routing_dir);
         let install_error = if snapshots {
             None
         } else {
-            live::install_routing(&routing_dir).err()
+            routing::prepare(&routing_dir, false).err()
         };
-        let (models_by_tier, model_error) = if snapshots {
-            (
-                MOCK_MODELS
-                    .iter()
-                    .map(|models| models.iter().map(|model| (*model).to_string()).collect())
-                    .collect(),
-                None,
-            )
+        let models_by_tier = if snapshots {
+            MOCK_MODELS
+                .iter()
+                .map(|models| models.iter().map(|model| (*model).to_string()).collect())
+                .collect()
         } else {
-            discover_model_catalog(&routing_dir)
+            model_catalog(&routing_dir, &[])
         };
         let mut state = Self {
             enabled: true,
             page: Page::Sessions,
             routing_dir: routing_dir.clone(),
+            linked,
             models_by_tier,
-            routing_error: model_error,
+            routing_error: None,
             tier_idx: 0,
             advanced_open: false,
             open_slot: None,
@@ -275,6 +265,7 @@ impl Default for State {
             selected_session: 0,
             live: live::Live::default(),
             stats: stats::Stats::default(),
+            settings: settings::Settings::new(snapshots),
             // Dati di esempio usati soltanto negli snapshot e nei test.
             skills: Catalog::new(
                 "Skills",
@@ -359,7 +350,6 @@ impl Default for State {
             state.plugins.connect(root, "plugins", "plugins-off");
             state.agents.connect(root, "agents", "agents-off");
             state.load_routing();
-            #[cfg(target_os = "linux")]
             if let Some(error) = install_error {
                 state.routing_error = Some(error);
             }
@@ -368,39 +358,8 @@ impl Default for State {
     }
 }
 
-fn discover_model_catalog(routing_dir: &Path) -> (Vec<Vec<String>>, Option<String>) {
-    let command = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
-        .join(".opencode/bin/opencode");
-    let result = if command.is_file() {
-        std::process::Command::new(command).arg("models").output()
-    } else {
-        std::process::Command::new("opencode")
-            .arg("models")
-            .output()
-    };
-    let (available, error) = match result {
-        Ok(output) if output.status.success() => (
-            parse_model_list(&String::from_utf8_lossy(&output.stdout)),
-            None,
-        ),
-        Ok(output) => (
-            Vec::new(),
-            Some(format!(
-                "opencode models non disponibile ({}); mostro i modelli già configurati",
-                output.status
-            )),
-        ),
-        Err(error) => (
-            Vec::new(),
-            Some(format!(
-                "opencode models non disponibile ({error}); mostro i modelli già configurati"
-            )),
-        ),
-    };
-
-    let catalogs = TIERS
+fn model_catalog(routing_dir: &Path, available: &[String]) -> Vec<Vec<String>> {
+    TIERS
         .iter()
         .map(|(tier, _)| {
             let configured = SLOTS
@@ -432,8 +391,7 @@ fn discover_model_catalog(routing_dir: &Path) -> (Vec<Vec<String>>, Option<Strin
             }
             catalog
         })
-        .collect();
-    (catalogs, error)
+        .collect()
 }
 
 fn parse_model_list(output: &str) -> Vec<String> {
@@ -556,8 +514,7 @@ fn short(value: &str) -> El {
 fn refresh_button() -> El {
     static ICON: std::sync::LazyLock<Pixels> =
         std::sync::LazyLock::new(|| icon(include_str!("../ICONS/refresh.svg"), false));
-    el()
-        .key("refresh-sessions")
+    el().key("refresh-sessions")
         .size(26., 26.)
         .radius(6.)
         .center()
@@ -573,21 +530,41 @@ fn refresh_button() -> El {
 }
 fn sessions_page(s: &State) -> El {
     let Some(sess) = s.sessions.get(s.selected_session) else {
-        return section("Sessioni")
+        let mut welcome = card(col())
+            .gap(12.)
             .child(
                 row()
                     .w_full()
                     .items_center()
-                    .gap(8.)
-                    .child(
-                        note(s.live
-                            .error
-                            .as_deref()
-                            .unwrap_or("Nessuna sessione disponibile."))
-                        .grow(1.),
-                    )
+                    .child(label("Sessioni di OpenCode", 16., 600., TEXT).grow(1.))
                     .child(refresh_button()),
+            )
+            .child(
+                body(
+                    s.live
+                        .error
+                        .as_deref()
+                        .unwrap_or("Avvia una sessione in OpenCode per vederla qui."),
+                )
+                .w_full()
+                .wrap(),
             );
+        if let Some(error) = &s.live.catalog_error {
+            welcome = welcome.child(label(error, 13., 500., 0xffcc7a).w_full().wrap_anywhere());
+        }
+        let help = if s.enabled {
+            "Scegli il profilo e i modelli in OC Router."
+        } else {
+            "Per attivare il routing usa l’interruttore Worker in alto a destra, poi scegli il profilo e i modelli."
+        };
+        return col().w_full().gap(12.).child(welcome)
+            .child(card(col()).gap(12.)
+                .child(heading("Routing e analisi"))
+                .child(body(help).w_full().wrap())
+                .child(label("La chiave OpenRouter è facoltativa. Puoi aggiungerla in Impostazioni per analizzare le sessioni con OpenRouter.", 13., 400., MUTED).w_full().wrap())
+                .child(row().gap(10.)
+                    .child(settings::action("open-router", "Apri OC Router", true, |st| st.navigate(Page::Router)))
+                    .child(settings::action("open-settings", "Configura OpenRouter", false, |st| st.navigate(Page::Settings)))));
     };
     let mut projects = Vec::<(usize, usize, usize)>::new();
     let mut positions = std::collections::HashMap::new();
@@ -727,14 +704,11 @@ fn sessions_page(s: &State) -> El {
                             .gap(8.)
                             .child(
                                 col().w(0.).grow(1.).child(
-                                    heading(format!(
-                                        "Sessioni · {group_count}    {}",
-                                        sess.path
-                                    ))
-                                    .w_full()
-                                    .wrap_anywhere()
-                                    .max_lines(1)
-                                    .ellipsis("…"),
+                                    heading(format!("Sessioni · {group_count}    {}", sess.path))
+                                        .w_full()
+                                        .wrap_anywhere()
+                                        .max_lines(1)
+                                        .ellipsis("…"),
                                 ),
                             )
                             .child(refresh_button()),
@@ -805,7 +779,11 @@ fn sessions_page(s: &State) -> El {
     }
     let mut buttons = row().gap(10.).items_center();
     use live::ReportKind;
-    let primary = if suggest { ReportKind::Review } else { ReportKind::Local };
+    let primary = if suggest {
+        ReportKind::Review
+    } else {
+        ReportKind::Local
+    };
     for (name, key, kind) in [
         ("Riassunto", "summary", ReportKind::Local),
         ("Analizza con il modello", "analyze", ReportKind::Analysis),
@@ -897,9 +875,9 @@ fn sessions_page(s: &State) -> El {
                 content = analysis;
             }
         }
-        list = list.child(el().h(8.)).child(
-            report.child(body(content).w_full().wrap_anywhere()),
-        );
+        list = list
+            .child(el().h(8.))
+            .child(report.child(body(content).w_full().wrap_anywhere()));
     }
     list
 }
@@ -932,7 +910,7 @@ fn header(s: &State) -> El {
             .collect()
     });
     let mut nav = row().gap(6.).role("tablist");
-    let mut title = "";
+    let mut title = "Impostazioni";
     for (&(page, name, _), images) in NAV.iter().zip(ICONS.iter()) {
         let active = s.page == page;
         if active {
@@ -969,6 +947,7 @@ fn header(s: &State) -> El {
         .gap(14.)
         .child(nav)
         .child(label(title, 20., 600., TEXT).grow(1.))
+        .child(settings::button(s.page == Page::Settings))
         .child(
             row()
                 .key("routing")
@@ -977,8 +956,8 @@ fn header(s: &State) -> El {
                 .role("switch")
                 .label("Routing")
                 .checked(s.enabled)
-                .disabled(s.live.switching)
-                .focusable(!s.live.switching)
+                .disabled(s.live.switching || s.linked)
+                .focusable(!s.live.switching && !s.linked)
                 .on_press(State::toggle)
                 .child(body(if s.live.switching {
                     "Ricarica…"
@@ -1050,11 +1029,18 @@ impl State {
         if page == Page::Stats {
             self.stats.refresh = true;
         }
+        if self.page != page {
+            if page == Page::Settings {
+                self.settings.open();
+            } else if self.page == Page::Settings {
+                self.settings.close();
+            }
+        }
         self.page = page;
         self.open_slot = None;
     }
     fn worker_ready(&self) -> bool {
-        self.enabled && !self.live.switching
+        self.enabled && !self.live.switching && !self.linked
     }
 
     fn toggle(&mut self) {
@@ -1062,7 +1048,7 @@ impl State {
         if cfg!(test) || snapshot_mode() {
             self.enabled = !self.enabled;
         } else {
-            live::route(self, &[if self.enabled { "off" } else { "on" }]);
+            live::route(self, routing::Change::Worker(!self.enabled));
         }
     }
     fn toggle_item(&mut self, name: &str) {
@@ -1070,7 +1056,7 @@ impl State {
             Page::Skills => self.skills.toggle(name),
             Page::Plugins => self.plugins.toggle(name),
             Page::Agents => self.agents.toggle(name),
-            Page::Sessions | Page::Router | Page::Stats => {}
+            Page::Sessions | Page::Router | Page::Stats | Page::Settings => {}
         }
     }
     fn select_session(&mut self, index: usize) {
@@ -1079,31 +1065,31 @@ impl State {
         }
     }
     fn load_routing(&mut self) {
-        self.enabled = match live::worker_enabled(&self.routing_dir) {
+        self.enabled = match routing::worker_enabled(&self.routing_dir) {
             Ok(enabled) => enabled,
             Err(error) => {
                 self.routing_error = Some(error);
                 false
             }
         };
-        if !self.enabled {
-            self.open_slot = None;
-            self.live.review_model.clear();
-        } else {
-            self.live.review_model =
-                std::fs::read_to_string(self.routing_dir.join("active/review"))
-                    .unwrap_or_default()
-                    .trim()
-                    .into();
-        }
-        if let Ok(target) = std::fs::read_link(self.routing_dir.join("active"))
-            && let Some(name) = target.file_name().and_then(|n| n.to_str())
+        if let Ok(name) = routing::active(&self.routing_dir)
             && let Some(index) = TIERS.iter().position(|tier| tier.0 == name)
         {
             if index != self.tier_idx {
                 self.open_slot = None;
             }
             self.tier_idx = index;
+        }
+        if !self.enabled {
+            self.open_slot = None;
+            self.live.review_model.clear();
+        } else {
+            self.live.review_model = std::fs::read_to_string(
+                self.routing_dir.join(TIERS[self.tier_idx].0).join("review"),
+            )
+            .unwrap_or_default()
+            .trim()
+            .into();
         }
         for (tier_idx, (tier, _)) in TIERS.iter().enumerate() {
             for (slot_idx, slot) in SLOTS.iter().enumerate() {
@@ -1132,7 +1118,7 @@ impl State {
             self.open_slot = None;
             return;
         }
-        live::route(self, &[TIERS[index].0]);
+        live::route(self, routing::Change::Tier(TIERS[index].0));
     }
     fn models(&self) -> &[String] {
         &self.models_by_tier[self.tier_idx]
@@ -1153,7 +1139,14 @@ impl State {
                 self.open_slot = None;
                 return;
             }
-            live::route(self, &["set", TIERS[self.tier_idx].0, SLOTS[slot], &model]);
+            live::route(
+                self,
+                routing::Change::Model {
+                    tier: TIERS[self.tier_idx].0,
+                    slot: SLOTS[slot],
+                    model,
+                },
+            );
             self.open_slot = None;
         }
     }
@@ -1291,7 +1284,10 @@ fn router_page(s: &State) -> El {
         .radius(6.)
         .hover_fill(rgb(SELECTED))
         .on_press(|st: &mut State| st.advanced_open = !st.advanced_open)
-        .child(el().size(10., 10.).shape(Shape::new().stroke(arrow, 1.5, rgb(MUTED))))
+        .child(
+            el().size(10., 10.)
+                .shape(Shape::new().stroke(arrow, 1.5, rgb(MUTED))),
+        )
         .child(heading("Avanzate"))
         .child(el().grow(1.).h(1.).fill(rgb(BORDER)));
     let mut page = col()
@@ -1309,11 +1305,10 @@ fn router_page(s: &State) -> El {
     if s.advanced_open {
         page = page.child(el().h(6.)).child(slot_grid(s, true));
     }
-    page
-        .child(el().h(4.))
-        .child(note(
+    page.child(el().h(4.))
+        .child(note(s.live.catalog_error.as_deref().unwrap_or(
             "Catalogo da `opencode models`; i modelli dei file routing restano sempre disponibili.",
-        ))
+        )))
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -1322,6 +1317,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let page = match s.page {
         Page::Sessions => sessions_page(s),
         Page::Stats => stats::page(s),
+        Page::Settings => settings::page(s),
         Page::Router => router_page(s),
         Page::Skills => catalog_page(&s.skills, width),
         Page::Plugins => catalog_page(&s.plugins, width),
@@ -1344,7 +1340,19 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(rgb(BG))
         .border(1., rgb(0x333333))
         .child(header(s));
-    let root = if let Some(error) = &s.routing_error {
+    let root = if s.linked {
+        root.child(
+            card(row()).gap(12.).items_center()
+                .child(body(s.routing_error.as_deref().unwrap_or(
+                    "Configurazione collegata. Crea copie locali per gestire il routing."
+                )).grow(1.).wrap())
+                .child(settings::action("migrate", "Crea copie locali", true, |st| {
+                    st.routing_error = routing::prepare(&st.routing_dir, true).err();
+                    st.linked = routing::linked(&st.routing_dir);
+                    st.load_routing();
+                }).help("Sostituisce i collegamenti a opencode.jsonc e routing con copie locali dei profili. Gli originali rimangono invariati."))
+        )
+    } else if let Some(error) = &s.routing_error {
         root.child(label(error, 12., 500., 0xff9999).w_full().wrap())
     } else {
         root
@@ -1358,6 +1366,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn main() {
+    if tier::requested() {
+        if let Err(error) = tier::run() {
+            eprintln!("oc-tier · {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     rune::run(AppSpec::<State> {
         setup: Some(live::setup),
         poll: Some(live::poll),
@@ -1369,6 +1384,7 @@ fn main() {
             ("skills", |s| s.navigate(Page::Skills)),
             ("plugins", |s| s.navigate(Page::Plugins)),
             ("stats", |s| s.navigate(Page::Stats)),
+            ("settings", |s| s.navigate(Page::Settings)),
             ("agents", |s| s.navigate(Page::Agents)),
             ("off", |s| {
                 s.navigate(Page::Router);

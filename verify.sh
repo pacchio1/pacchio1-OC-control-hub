@@ -9,6 +9,7 @@ cargo test --locked --offline
 cargo build --release --locked --offline
 cargo build --locked --offline
 python3 -I tests/worker_click.py "${CARGO_TARGET_DIR:-target}/debug/routing-ui"
+python3 -I tests/desktop.py "${CARGO_TARGET_DIR:-target}/debug/routing-ui"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export OC_ROUTER_SNAPSHOT=1

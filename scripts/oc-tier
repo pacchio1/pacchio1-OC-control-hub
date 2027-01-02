@@ -20,9 +20,6 @@ ALIASES = {"credits": "opencode", "or": "openrouter", "complete-free": "free",
 
 
 def worker_block():
-    # L'AppImage incorpora sia lo script sia il frammento di configurazione.
-    if "__file__" not in globals():
-        return os.environ["OC_ROUTER_BLOCK"]
     return (Path(__file__).resolve().parents[1] / "routing/worker.inc.jsonc").read_text()
 
 
